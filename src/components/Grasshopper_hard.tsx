@@ -1,5 +1,6 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef, useEffect } from 'react';
 import * as THREE from 'three';
+import { useFrame } from '@react-three/fiber';
 
 interface GrasshopperModelProps {
   rightLegRef: React.RefObject<THREE.Group | null>;
@@ -8,6 +9,9 @@ interface GrasshopperModelProps {
   frontLeftLegRef: React.RefObject<THREE.Group | null>;
   antennaeRef: React.RefObject<THREE.Group | null>;
   legRotation: number;
+  highlighted?: boolean;
+  isFlying?: boolean;
+  paused?: boolean;
 }
 
 export const GrasshopperHard: React.FC<GrasshopperModelProps> = ({
@@ -17,16 +21,44 @@ export const GrasshopperHard: React.FC<GrasshopperModelProps> = ({
   frontLeftLegRef,
   antennaeRef,
   legRotation,
+  highlighted = false,
+  isFlying = false,
+  paused = false,
 }) => {
-  const materials = useMemo(() => ({
-    body: new THREE.MeshStandardMaterial({ color: '#84a940', roughness: 0.7 }),
-    armor: new THREE.MeshStandardMaterial({ color: '#5d8233', roughness: 0.4 }),
-    belly: new THREE.MeshStandardMaterial({ color: '#a3b18a', roughness: 0.8 }),
-    eye: new THREE.MeshStandardMaterial({ color: '#0a0a0a', roughness: 0.1, metalness: 0.8 }),
-    wing: new THREE.MeshStandardMaterial({ color: '#8b8b5d', roughness: 0.6, transparent: true, opacity: 0.8 }),
-    leg: new THREE.MeshStandardMaterial({ color: '#84a940', roughness: 0.6 }),
-    spike: new THREE.MeshStandardMaterial({ color: '#111111', roughness: 0.5 }),
-  }), []);
+  const rightWingRef = useRef<THREE.Group>(null);
+  const leftWingRef = useRef<THREE.Group>(null);
+  const flyBlendRef = useRef(0);
+
+  useEffect(() => {
+    [rightWingRef, leftWingRef].forEach((r) => {
+      if (r.current) r.current.rotation.order = 'YXZ';
+    });
+  }, []);
+
+  useFrame((state, delta) => {
+    if (paused) return;
+    flyBlendRef.current = THREE.MathUtils.damp(flyBlendRef.current, isFlying ? 1 : 0, 14, delta);
+    const fb = flyBlendRef.current;
+    if (rightWingRef.current && leftWingRef.current) {
+      const flap = Math.sin(state.clock.getElapsedTime() * 46) * 0.42 * fb;
+      rightWingRef.current.rotation.set(0.22 * fb + flap, -0.78 * fb, 0);
+      leftWingRef.current.rotation.set(0.22 * fb + flap, 0.78 * fb, 0);
+    }
+  });
+  const materials = useMemo(() => {
+    const emissive = highlighted ? '#84cc16' : '#000000';
+    const emissiveIntensity = highlighted ? 0.3 : 0;
+    
+    return {
+      body: new THREE.MeshStandardMaterial({ color: '#84a940', roughness: 0.7, emissive, emissiveIntensity }),
+      armor: new THREE.MeshStandardMaterial({ color: '#5d8233', roughness: 0.4, emissive, emissiveIntensity }),
+      belly: new THREE.MeshStandardMaterial({ color: '#a3b18a', roughness: 0.8, emissive, emissiveIntensity }),
+      eye: new THREE.MeshStandardMaterial({ color: '#0a0a0a', roughness: 0.1, metalness: 0.8, emissive: highlighted ? '#333333' : '#000000' }),
+      wing: new THREE.MeshStandardMaterial({ color: '#8b8b5d', roughness: 0.6, transparent: true, opacity: 0.8, emissive, emissiveIntensity }),
+      leg: new THREE.MeshStandardMaterial({ color: '#84a940', roughness: 0.6, emissive, emissiveIntensity }),
+      spike: new THREE.MeshStandardMaterial({ color: '#111111', roughness: 0.5, emissive: highlighted ? '#333333' : '#000000' }),
+    };
+  }, [highlighted]);
 
   return (
     <group>
@@ -86,14 +118,18 @@ export const GrasshopperHard: React.FC<GrasshopperModelProps> = ({
         })}
       </group>
 
-      {/* WINGS */}
-      <group position={[0, 0.34, -0.1]} rotation={[Math.PI / 2 - 0.05, 0, 0]}>
-        <mesh material={materials.wing} position={[0.04, 0, 0]} rotation={[0, 0, 0.05]} castShadow>
-          <capsuleGeometry args={[0.06, 0.9, 8, 8]} />
-        </mesh>
-        <mesh material={materials.wing} position={[-0.04, 0, 0]} rotation={[0, 0, -0.05]} castShadow>
-          <capsuleGeometry args={[0.06, 0.9, 8, 8]} />
-        </mesh>
+      {/* WINGS (pivoted at thorax shoulder for flight spread & flap) */}
+      <group position={[0, 0.34, 0.35]}>
+        <group ref={rightWingRef}>
+          <mesh material={materials.wing} position={[0.04, -0.02, -0.45]} rotation={[Math.PI / 2 - 0.05, 0, 0.05]} castShadow>
+            <capsuleGeometry args={[0.06, 0.9, 8, 8]} />
+          </mesh>
+        </group>
+        <group ref={leftWingRef}>
+          <mesh material={materials.wing} position={[-0.04, -0.02, -0.45]} rotation={[Math.PI / 2 - 0.05, 0, -0.05]} castShadow>
+            <capsuleGeometry args={[0.06, 0.9, 8, 8]} />
+          </mesh>
+        </group>
       </group>
 
       {/* HIND LEGS */}

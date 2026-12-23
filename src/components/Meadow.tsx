@@ -1,16 +1,19 @@
 import React, { useMemo, useRef, useEffect } from 'react';
 import { Sky } from '@react-three/drei';
+import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { createMeadowEnvTexture } from './meadowRealisticAssets';
 
 interface MeadowProps {
   shadeSpots?: { pos: number[], radius: number, type: string }[];
+  paused?: boolean;
 }
 
-export const Meadow: React.FC<MeadowProps> = ({ shadeSpots = [] }) => {
-  const grassCount = 5000;
-  const flowerCount = 60;
-  const pebbleCount = 120;
-  const leafCount = 45;
+export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paused = false }) => {
+  const grassCount = 8000;
+  const flowerCount = 140;
+  const pebbleCount = 180;
+  const leafCount = 90;
 
   const grassRef = useRef<THREE.InstancedMesh>(null);
   const flowerRef = useRef<THREE.InstancedMesh>(null);
@@ -25,7 +28,7 @@ export const Meadow: React.FC<MeadowProps> = ({ shadeSpots = [] }) => {
 
     for (let i = 0; i < grassCount; i++) {
       grass.push({
-        pos: [(Math.random() - 0.5) * 45, 0, (Math.random() - 0.5) * 45],
+        pos: [(Math.random() - 0.5) * 90, 0, (Math.random() - 0.5) * 90],
         rot: Math.random() * Math.PI,
         scale: 0.12 + Math.random() * 0.12
       });
@@ -34,7 +37,7 @@ export const Meadow: React.FC<MeadowProps> = ({ shadeSpots = [] }) => {
     const flowerColors = ['#f87171', '#fbbf24', '#818cf8', '#f472b6', '#ffffff'];
     for (let i = 0; i < flowerCount; i++) {
       flowers.push({
-        pos: [(Math.random() - 0.5) * 40, 0, (Math.random() - 0.5) * 40],
+        pos: [(Math.random() - 0.5) * 80, 0, (Math.random() - 0.5) * 80],
         rot: Math.random() * Math.PI * 2,
         color: flowerColors[Math.floor(Math.random() * flowerColors.length)],
         scale: 0.05 + Math.random() * 0.05
@@ -43,7 +46,7 @@ export const Meadow: React.FC<MeadowProps> = ({ shadeSpots = [] }) => {
 
     for (let i = 0; i < pebbleCount; i++) {
       pebbles.push({
-        pos: [(Math.random() - 0.5) * 42, 0, (Math.random() - 0.5) * 42],
+        pos: [(Math.random() - 0.5) * 84, 0, (Math.random() - 0.5) * 84],
         rot: [Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI],
         scale: 0.02 + Math.random() * 0.06
       });
@@ -52,7 +55,7 @@ export const Meadow: React.FC<MeadowProps> = ({ shadeSpots = [] }) => {
     const leafColors = ['#92400e', '#78350f', '#451a03', '#3f6212'];
     for (let i = 0; i < leafCount; i++) {
       leaves.push({
-        pos: [(Math.random() - 0.5) * 40, 0, (Math.random() - 0.5) * 40],
+        pos: [(Math.random() - 0.5) * 80, 0, (Math.random() - 0.5) * 80],
         rot: [0.1, Math.random() * Math.PI * 2, 0.1],
         color: leafColors[Math.floor(Math.random() * leafColors.length)],
         scale: 0.1 + Math.random() * 0.1
@@ -118,20 +121,38 @@ export const Meadow: React.FC<MeadowProps> = ({ shadeSpots = [] }) => {
     }
   }, [envData]);
 
+  const { scene } = useThree();
+
+  useEffect(() => {
+    if (paused) return;
+    const envTex = createMeadowEnvTexture();
+    const prevEnv = scene.environment;
+    const prevIntensity = scene.environmentIntensity;
+    scene.environment = envTex;
+    scene.environmentIntensity = 0.6;
+
+    return () => {
+      scene.environment = prevEnv;
+      scene.environmentIntensity = prevIntensity;
+      envTex.dispose();
+    };
+  }, [scene, paused]);
+
   return (
     <>
-      <Sky distance={450000} sunPosition={[0, 1, 0]} inclination={0} azimuth={0.25} />
+      {!paused && <Sky distance={450000} sunPosition={[10, 12, 5]} inclination={0} azimuth={0.25} />}
       
+      <group visible={!paused}>
       {/* Ground */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-        <planeGeometry args={[100, 100]} />
-        <meshStandardMaterial color="#a3e635" />
+        <planeGeometry args={[200, 200]} />
+        <meshStandardMaterial color="#a3e635" roughness={0.92} />
       </mesh>
 
       {/* Grass blades */}
       <instancedMesh ref={grassRef} args={[undefined, undefined, grassCount]} receiveShadow>
-        <boxGeometry args={[0.05, 0.1, 0.02]} />
-        <meshStandardMaterial />
+        <boxGeometry args={[0.06, 0.1, 0.025]} />
+        <meshStandardMaterial roughness={0.85} />
       </instancedMesh>
 
       {/* Flowers */}
@@ -169,22 +190,30 @@ export const Meadow: React.FC<MeadowProps> = ({ shadeSpots = [] }) => {
         </group>
       ))}
 
-      {/* Ambient environment */}
-      <ambientLight intensity={0.5} />
-      <directionalLight 
-        position={[10, 10, 5]} 
-        intensity={1} 
-        castShadow 
-        shadow-mapSize={[2048, 2048]}
-        shadow-bias={-0.0005}
-        shadow-radius={4}
-        shadow-camera-left={-25}
-        shadow-camera-right={25}
-        shadow-camera-top={25}
-        shadow-camera-bottom={-25}
-        shadow-camera-near={0.1}
-        shadow-camera-far={50}
-      />
+      </group>
+
+      {/* Sky/Ground Fill + Warm Sunlight */}
+      {!paused && (
+        <>
+          <hemisphereLight args={['#bae6fd', '#4d7c0f', 0.6]} />
+          <directionalLight 
+            position={[20, 22, 10]} 
+            color="#fffbeb"
+            intensity={1.35} 
+            castShadow 
+            shadow-mapSize={[1024, 1024]}
+            shadow-bias={-0.0004}
+            shadow-normalBias={0.02}
+            shadow-radius={2}
+            shadow-camera-left={-45}
+            shadow-camera-right={45}
+            shadow-camera-top={45}
+            shadow-camera-bottom={-45}
+            shadow-camera-near={0.1}
+            shadow-camera-far={80}
+          />
+        </>
+      )}
     </>
   );
-};
+});

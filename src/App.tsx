@@ -6,133 +6,221 @@
 import React, { useState, useMemo, Suspense, useRef, useEffect } from 'react';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera, Environment, ContactShadows } from '@react-three/drei';
+import { XR, createXRStore } from '@react-three/xr';
 import * as THREE from 'three';
 import { Grasshopper } from './components/Grasshopper';
 import { Meadow } from './components/Meadow';
+import { MeadowRealistic } from './components/Meadow_realistic';
+import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/AnalyzeMode';
+import { EnvironmentMode, getTerrainHeight } from './components/terrainUtils';
 import { 
-  ZoomIn, ZoomOut, RotateCcw, Bug, Zap, ZapOff, Leaf, Skull, Eye, EyeOff,
-  ArrowUp, ArrowDown, ArrowLeft, ArrowRight
+  ZoomIn, ZoomOut, RotateCcw, Bug, Zap, ZapOff, Leaf, Eye,
+  ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses, Flame, Trees, Box,
+  ChevronUp, ChevronDown, LocateFixed, Shuffle, Move, Microscope
 } from 'lucide-react';
 
-// Helper component to sync camera distance with zoom slider
-const CameraSync = ({ 
-  zoomDistance, 
-  setZoomDistance, 
-  followMode,
-  isInteracting
-}: { 
-  zoomDistance: number, 
-  setZoomDistance: (v: number) => void, 
-  followMode: boolean,
-  isInteracting: React.MutableRefObject<boolean>
-}) => {
-  const { camera, controls } = useThree();
-  const lastStateZoom = useRef(zoomDistance);
-
-  const lastUpdateRef = useRef(0);
-
-  // Use a single frame loop to handle all synchronization
-  useFrame((state) => {
-    if (!controls) return;
-    const orbit = controls as any;
-    const target = orbit.target || new THREE.Vector3(0, 0, 0);
-    const currentDist = camera.position.distanceTo(target);
-
-    // 1. Check if the zoom state was updated by the UI (slider or buttons)
-    const stateWasUpdatedByUI = Math.abs(zoomDistance - lastStateZoom.current) > 0.001;
-
-    if (stateWasUpdatedByUI && !isInteracting.current && !followMode) {
-      // Apply UI zoom to camera
-      const direction = new THREE.Vector3().subVectors(camera.position, target);
-      const spherical = new THREE.Spherical().setFromVector3(direction);
-      spherical.phi = Math.min(spherical.phi, Math.PI / 2.2);
-      direction.setFromSpherical(spherical);
-      camera.position.copy(target.clone().add(direction.setLength(zoomDistance)));
-      orbit.update();
-      lastStateZoom.current = zoomDistance;
-    } else {
-      // Sync camera zoom back to UI state
-      // We throttle this to avoid tanking performance with 60fps React state updates
-      const now = state.clock.getElapsedTime();
-      if (now - lastUpdateRef.current > 0.05) { // Update UI at ~20fps
-        if (Math.abs(currentDist - zoomDistance) > 0.05) {
-          setZoomDistance(currentDist);
-          lastStateZoom.current = currentDist;
-          lastUpdateRef.current = now;
-        }
-      }
-    }
-  });
-
-  // Attach event listeners to track when the user is manually orbiting/zooming
-  useEffect(() => {
-    if (controls) {
-      const orbit = controls as any;
-      const onStart = () => { isInteracting.current = true; };
-      const onEnd = () => { isInteracting.current = false; };
-      
-      orbit.addEventListener('start', onStart);
-      orbit.addEventListener('end', onEnd);
-      
-      return () => {
-        orbit.removeEventListener('start', onStart);
-        orbit.removeEventListener('end', onEnd);
-      };
-    }
-  }, [controls]);
-
-  return null;
-};
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const _forward = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _moveDelta = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _desiredCam = new THREE.Vector3();
+const _desiredTarget = new THREE.Vector3();
+const _prevTarget = new THREE.Vector3();
+const _targetDelta = new THREE.Vector3();
 
 const SHADE_SPOTS = [
-  { pos: [8, 0, 8], radius: 3, type: 'rock' },
-  { pos: [-10, 0, -5], radius: 4, type: 'leaf' },
-  { pos: [5, 0, -12], radius: 2.5, type: 'rock' },
-  { pos: [-12, 0, 10], radius: 3.5, type: 'leaf' },
+  { pos: [16, 0, 16], radius: 3.5, type: 'rock' },
+  { pos: [-20, 0, -10], radius: 4.5, type: 'leaf' },
+  { pos: [10, 0, -24], radius: 3, type: 'rock' },
+  { pos: [-24, 0, 20], radius: 4, type: 'leaf' },
+  { pos: [24, 0, -8], radius: 3.5, type: 'leaf' },
+  { pos: [-6, 0, 26], radius: 3, type: 'rock' },
 ];
 
-// Component to follow a specific grasshopper
-const CameraFollow = ({ 
-  enabled, 
-  targetId, 
-  positionsRef, 
+type MovementState = {
+  forward: boolean;
+  backward: boolean;
+  left: boolean;
+  right: boolean;
+};
+
+// Unified camera controller for Orbit, Pan, Zoom, 4-way movement, Follow Cam, and Terrain clamping
+const CameraRig = ({
   zoomDistance,
-  isInteracting
-}: { 
-  enabled: boolean, 
-  targetId: number | null, 
-  positionsRef: React.MutableRefObject<Map<number, THREE.Vector3>>,
-  zoomDistance: number,
-  isInteracting: React.MutableRefObject<boolean>
+  setZoomDistance,
+  zoomTargetRef,
+  resetViewRef,
+  followMode,
+  followedBugId,
+  onBreakFollow,
+  positionsRef,
+  movement,
+  envMode,
+  isInteracting,
+  savedCamPosRef,
+  savedTargetRef
+}: {
+  zoomDistance: number;
+  setZoomDistance: (v: number) => void;
+  zoomTargetRef: React.MutableRefObject<number | null>;
+  resetViewRef: React.MutableRefObject<boolean>;
+  followMode: boolean;
+  followedBugId: number | null;
+  onBreakFollow: () => void;
+  positionsRef: React.MutableRefObject<Map<number, THREE.Vector3>>;
+  movement: MovementState;
+  envMode: EnvironmentMode;
+  isInteracting: React.MutableRefObject<boolean>;
+  savedCamPosRef: React.MutableRefObject<[number, number, number]>;
+  savedTargetRef: React.MutableRefObject<[number, number, number]>;
 }) => {
-  const { camera, controls } = useThree();
+  const { camera, controls, gl } = useThree();
+  const lastUiSyncRef = useRef(0);
+
+  // Track OrbitControls interactions and cancel automated glides when user grabs camera
+  useEffect(() => {
+    if (!controls) return;
+    const orbit = controls as any;
+    const onStart = () => {
+      isInteracting.current = true;
+      zoomTargetRef.current = null;
+      resetViewRef.current = false;
+    };
+    const onEnd = () => {
+      isInteracting.current = false;
+    };
+    orbit.addEventListener('start', onStart);
+    orbit.addEventListener('end', onEnd);
+    return () => {
+      orbit.removeEventListener('start', onStart);
+      orbit.removeEventListener('end', onEnd);
+    };
+  }, [controls, isInteracting, resetViewRef, zoomTargetRef]);
+
+  // Cancel UI zoom target when user scrolls mouse wheel directly on canvas
+  useEffect(() => {
+    const dom = gl.domElement;
+    const onWheel = () => {
+      zoomTargetRef.current = null;
+      resetViewRef.current = false;
+    };
+    dom.addEventListener('wheel', onWheel, { passive: true });
+    return () => dom.removeEventListener('wheel', onWheel);
+  }, [gl, resetViewRef, zoomTargetRef]);
 
   useFrame((state, delta) => {
-    if (!enabled || targetId === null || !controls) return;
+    if (!controls || gl.xr.isPresenting) return;
+    const orbit = controls as any;
+    const target: THREE.Vector3 = orbit.target;
+    const clampedDelta = Math.min(delta, 0.1);
 
-    const targetPos = positionsRef.current.get(targetId);
-    if (targetPos) {
-      const orbit = controls as any;
-      const lerpFactor = 1 - Math.pow(0.0001, delta);
-      
-      // 1. Smoothly interpolate the orbit target
-      orbit.target.lerp(targetPos, lerpFactor);
-      
-      // 2. Smoothly adjust camera distance to match zoomDistance slider
-      // ONLY if the user is not manually interacting
-      if (!isInteracting.current) {
-        const direction = new THREE.Vector3().subVectors(camera.position, orbit.target);
-        const spherical = new THREE.Spherical().setFromVector3(direction);
-        // Clamp polar angle to stay above ground
-        spherical.phi = Math.min(spherical.phi, Math.PI / 2.2);
-        direction.setFromSpherical(spherical);
-        
-        const desiredPosition = orbit.target.clone().add(direction.setLength(zoomDistance));
-        camera.position.lerp(desiredPosition, lerpFactor);
+    // 1. Reset View smooth glide
+    if (resetViewRef.current) {
+      const groundY = getTerrainHeight(0, 0, envMode);
+      _desiredTarget.set(0, groundY + 0.25, 0);
+      _desiredCam.set(53, groundY + 40, 53);
+      const glide = 1 - Math.pow(0.001, clampedDelta);
+      target.lerp(_desiredTarget, glide);
+      camera.position.lerp(_desiredCam, glide);
+      if (target.distanceTo(_desiredTarget) < 0.05 && camera.position.distanceTo(_desiredCam) < 0.08) {
+        target.copy(_desiredTarget);
+        camera.position.copy(_desiredCam);
+        resetViewRef.current = false;
       }
-      
-      // 3. Update controls to reflect changes
       orbit.update();
+      return;
+    }
+
+    // 2. 4-Way Ground Movement (WASD / Arrow keys / D-Pad)
+    const isMoving = movement.forward || movement.backward || movement.left || movement.right;
+    if (isMoving) {
+      if (followMode) {
+        onBreakFollow();
+      }
+      camera.getWorldDirection(_forward);
+      _forward.y = 0;
+      if (_forward.lengthSq() < 0.0001) {
+        _forward.set(0, 0, -1);
+      } else {
+        _forward.normalize();
+      }
+      _right.crossVectors(_forward, UP_AXIS).normalize();
+
+      const dist = camera.position.distanceTo(target);
+      const moveSpeed = THREE.MathUtils.clamp(dist * 0.68, 5.5, 36) * clampedDelta;
+
+      _moveDelta.set(0, 0, 0);
+      if (movement.forward) _moveDelta.addScaledVector(_forward, moveSpeed);
+      if (movement.backward) _moveDelta.addScaledVector(_forward, -moveSpeed);
+      if (movement.right) _moveDelta.addScaledVector(_right, moveSpeed);
+      if (movement.left) _moveDelta.addScaledVector(_right, -moveSpeed);
+
+      target.add(_moveDelta);
+      camera.position.add(_moveDelta);
+    }
+
+    // 3. Follow Mode (tracks grasshopper smoothly while preserving user's orbit angle & zoom)
+    if (followMode && followedBugId !== null) {
+      const bugPos = positionsRef.current.get(followedBugId);
+      if (bugPos) {
+        _prevTarget.copy(target);
+        _desiredTarget.set(bugPos.x, bugPos.y + 0.22, bugPos.z);
+        const followAlpha = 1 - Math.pow(0.0002, clampedDelta);
+        target.lerp(_desiredTarget, followAlpha);
+
+        _targetDelta.subVectors(target, _prevTarget);
+        camera.position.add(_targetDelta);
+      }
+    } else {
+      // Keep orbit target softly anchored to meadow terrain surface & bounds
+      const clampedX = THREE.MathUtils.clamp(target.x, -56, 56);
+      const clampedZ = THREE.MathUtils.clamp(target.z, -56, 56);
+      const clampShiftX = clampedX - target.x;
+      const clampShiftZ = clampedZ - target.z;
+      if (clampShiftX !== 0 || clampShiftZ !== 0) {
+        target.x = clampedX;
+        target.z = clampedZ;
+        camera.position.x += clampShiftX;
+        camera.position.z += clampShiftZ;
+      }
+      const desiredGroundY = getTerrainHeight(target.x, target.z, envMode) + 0.22;
+      target.y = THREE.MathUtils.lerp(target.y, desiredGroundY, 1 - Math.pow(0.002, clampedDelta));
+    }
+
+    // 4. UI Slider / Button Zoom glide (never fights wheel/orbit)
+    if (zoomTargetRef.current !== null && !isInteracting.current) {
+      _dir.subVectors(camera.position, target);
+      const curDist = _dir.length();
+      const targetDist = THREE.MathUtils.clamp(zoomTargetRef.current, 2.2, 85);
+      const nextDist = THREE.MathUtils.lerp(curDist, targetDist, 1 - Math.pow(0.0005, clampedDelta));
+      if (curDist > 0.001) {
+        _dir.normalize().multiplyScalar(nextDist);
+        camera.position.copy(target).add(_dir);
+      }
+      if (Math.abs(nextDist - targetDist) < 0.03) {
+        zoomTargetRef.current = null;
+      }
+    }
+
+    // 5. Prevent camera from dipping below hillside terrain
+    const camGroundY = getTerrainHeight(camera.position.x, camera.position.z, envMode);
+    if (camera.position.y < camGroundY + 0.55) {
+      camera.position.y = camGroundY + 0.55;
+    }
+
+    orbit.update();
+    savedCamPosRef.current = [camera.position.x, camera.position.y, camera.position.z];
+    savedTargetRef.current = [target.x, target.y, target.z];
+
+    // 6. Sync current distance back to UI slider smoothly (~15fps)
+    const now = state.clock.getElapsedTime();
+    if (now - lastUiSyncRef.current > 0.065) {
+      const actualDist = camera.position.distanceTo(target);
+      if (Math.abs(actualDist - zoomDistance) > 0.08) {
+        setZoomDistance(actualDist);
+        lastUiSyncRef.current = now;
+      }
     }
   });
 
@@ -143,11 +231,13 @@ const CameraFollow = ({
 const TargetIndicator = ({ 
   enabled, 
   targetId, 
-  positionsRef 
+  positionsRef,
+  envMode
 }: { 
   enabled: boolean, 
   targetId: number | null, 
-  positionsRef: React.MutableRefObject<Map<number, THREE.Vector3>>
+  positionsRef: React.MutableRefObject<Map<number, THREE.Vector3>>,
+  envMode: EnvironmentMode
 }) => {
   const meshRef = useRef<THREE.Mesh>(null);
 
@@ -160,8 +250,9 @@ const TargetIndicator = ({
     const targetPos = positionsRef.current.get(targetId);
     if (targetPos) {
       meshRef.current.visible = true;
-      // Keep it on the ground (y=0.01 to avoid z-fighting)
-      meshRef.current.position.set(targetPos.x, 0.01, targetPos.z);
+      const groundY = getTerrainHeight(targetPos.x, targetPos.z, envMode);
+      // Keep it just above the ground surface to avoid z-fighting
+      meshRef.current.position.set(targetPos.x, groundY + 0.03, targetPos.z);
       
       // Fixed scale (no pulsing)
       meshRef.current.scale.set(1, 1, 1);
@@ -181,81 +272,145 @@ const TargetIndicator = ({
   );
 };
 
-// Component to handle manual first-person style movement
-const MovementControls = ({ 
-  movement, 
-  followMode 
-}: { 
-  movement: { forward: boolean, backward: boolean },
-  followMode: boolean
-}) => {
-  const { camera, controls } = useThree();
+const store = createXRStore({ emulate: false });
 
-  useFrame((state, delta) => {
-    if (followMode || !controls) return;
-    
-    const orbit = controls as any;
-    const moveSpeed = 15 * delta;
-
-    // Get forward direction (projected on XZ plane)
-    const forward = new THREE.Vector3();
-    camera.getWorldDirection(forward);
-    forward.y = 0;
-    forward.normalize();
-
-    if (movement.forward) {
-      const offset = forward.clone().multiplyScalar(moveSpeed);
-      camera.position.add(offset);
-      orbit.target.add(offset);
+class SceneErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="w-full h-screen bg-sky-100 flex flex-col items-center justify-center gap-3 p-6 text-slate-700 font-sans">
+          <p className="text-sm font-semibold">The 3D meadow view hit a graphics error.</p>
+          <button
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 rounded-xl bg-lime-600 text-white text-xs font-bold uppercase tracking-wider shadow"
+          >
+            Reload Scene
+          </button>
+        </div>
+      );
     }
-    if (movement.backward) {
-      const offset = forward.clone().multiplyScalar(-moveSpeed);
-      camera.position.add(offset);
-      orbit.target.add(offset);
-    }
-
-    orbit.update();
-  });
-
-  return null;
-};
+    return this.props.children;
+  }
+}
 
 export default function App() {
-  const [bugCount, setBugCount] = useState(10);
+  const [bugCount, setBugCount] = useState(25);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
-  const [zoomDistance, setZoomDistance] = useState(35);
+  const [zoomDistance, setZoomDistance] = useState(85);
   const [mode, setMode] = useState<'easy' | 'hard'>('hard');
+  const [envMode, setEnvMode] = useState<EnvironmentMode>('realistic');
+  const [controlsCollapsed, setControlsCollapsed] = useState(true);
+  const [analyzeMode, setAnalyzeMode] = useState(false);
+  const [analyzeModel, setAnalyzeModel] = useState<AnalyzeModelId>('lubber');
+  const [analyzeVariant, setAnalyzeVariant] = useState(0);
+  const analyzeControlsRef = useRef<any>(null);
+  const savedCamPosRef = useRef<[number, number, number]>([53, 40, 53]);
+  const savedTargetRef = useRef<[number, number, number]>([0, 0.25, 0]);
   const [followMode, setFollowMode] = useState(false);
   const [followedBugId, setFollowedBugId] = useState<number | null>(null);
-  const [movement, setMovement] = useState({ forward: false, backward: false });
+  const [movement, setMovement] = useState<MovementState>({
+    forward: false,
+    backward: false,
+    left: false,
+    right: false
+  });
   
   // Shared registry for collision detection
   const positionsRef = useRef<Map<number, THREE.Vector3>>(new Map());
   
-  // Shared interaction state for camera components
+  // Shared interaction & camera glide refs
   const isInteractingRef = useRef(false);
+  const zoomTargetRef = useRef<number | null>(null);
+  const resetViewRef = useRef(false);
+  const enterAnalyzeMode = () => {
+    setMovement({ forward: false, backward: false, left: false, right: false });
+    setAnalyzeModel(mode === 'easy' ? 'classic' : 'lubber');
+    setAnalyzeVariant(0);
+    setAnalyzeMode(true);
+  };
 
-  // Keyboard controls
+  const exitAnalyzeMode = () => {
+    setAnalyzeMode(false);
+  };
+
+  const handleAnalyzeModelChange = (nextModel: AnalyzeModelId) => {
+    setAnalyzeModel(nextModel);
+    setAnalyzeVariant(0);
+  };
+
+  const applyUiZoom = (nextDist: number) => {
+    const clamped = THREE.MathUtils.clamp(nextDist, 2.2, 85);
+    zoomTargetRef.current = clamped;
+    setZoomDistance(clamped);
+  };
+
+  const handleResetView = () => {
+    setFollowMode(false);
+    zoomTargetRef.current = null;
+    resetViewRef.current = true;
+  };
+
+  const handleNextBug = () => {
+    if (bugCount <= 1) return;
+    setFollowedBugId((prev) => (prev === null ? 0 : (prev + 1) % bugCount));
+  };
+
+  // Sync Escape key exit while in Analyze mode
+  useEffect(() => {
+    if (!analyzeMode) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        exitAnalyzeMode();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [analyzeMode]);
+
+  // Keyboard controls (WASD / Arrow keys to move, R to reset camera view)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (analyzeMode || e.metaKey || e.ctrlKey || e.altKey) return;
       switch (e.key.toLowerCase()) {
         case 'w': case 'arrowup': setMovement(m => ({ ...m, forward: true })); break;
         case 's': case 'arrowdown': setMovement(m => ({ ...m, backward: true })); break;
+        case 'a': case 'arrowleft': setMovement(m => ({ ...m, left: true })); break;
+        case 'd': case 'arrowright': setMovement(m => ({ ...m, right: true })); break;
+        case 'r': handleResetView(); break;
       }
     };
     const handleKeyUp = (e: KeyboardEvent) => {
       switch (e.key.toLowerCase()) {
         case 'w': case 'arrowup': setMovement(m => ({ ...m, forward: false })); break;
         case 's': case 'arrowdown': setMovement(m => ({ ...m, backward: false })); break;
+        case 'a': case 'arrowleft': setMovement(m => ({ ...m, left: false })); break;
+        case 'd': case 'arrowright': setMovement(m => ({ ...m, right: false })); break;
       }
+    };
+    const handleBlur = () => {
+      setMovement({ forward: false, backward: false, left: false, right: false });
     };
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
     };
-  }, []);
+  }, [analyzeMode]);
 
   // Pick a random bug to follow when mode is enabled
   useEffect(() => {
@@ -273,83 +428,157 @@ export default function App() {
   }, [followMode, bugCount]);
 
   const grasshoppers = useMemo(() => {
-    return Array.from({ length: 15 }).map((_, i) => ({
+    // Plastic-constant R2 2D low-discrepancy sequence keeps every prefix (1..25) evenly spread
+    const g = 1.324717957244746;
+    const a1 = 1 / g;
+    const a2 = 1 / (g * g);
+    const seedX = Math.random();
+    const seedZ = Math.random();
+    const spread = 60; // [-30, 30] across the doubled meadow
+    const minSpacing = 8.2;
+
+    const coords: [number, number][] = [];
+    for (let i = 0; i < 25; i++) {
+      const u = (seedX + (i + 0.5) * a1) % 1;
+      const v = (seedZ + (i + 0.5) * a2) % 1;
+      let x = (u - 0.5) * spread + (Math.random() - 0.5) * 2.4;
+      let z = (v - 0.5) * spread + (Math.random() - 0.5) * 2.4;
+      x = THREE.MathUtils.clamp(x, -31, 31);
+      z = THREE.MathUtils.clamp(z, -31, 31);
+
+      // Gentle relaxation nudge if jitter brought a point close to an earlier one
+      for (let pass = 0; pass < 4; pass++) {
+        for (let j = 0; j < coords.length; j++) {
+          const dx = x - coords[j][0];
+          const dz = z - coords[j][1];
+          const dist = Math.hypot(dx, dz);
+          if (dist < minSpacing && dist > 0.001) {
+            const push = (minSpacing - dist) * 0.55;
+            x = THREE.MathUtils.clamp(x + (dx / dist) * push, -31, 31);
+            z = THREE.MathUtils.clamp(z + (dz / dist) * push, -31, 31);
+          }
+        }
+      }
+      coords.push([x, z]);
+    }
+
+    // Build randomly ordered balanced pairs so any count shows a random mix of extra-hard & ultra-hard
+    const hardVariants: ('extra-hard' | 'ultra-hard')[] = [];
+    for (let p = 0; p < 13; p++) {
+      if (Math.random() < 0.5) {
+        hardVariants.push('extra-hard', 'ultra-hard');
+      } else {
+        hardVariants.push('ultra-hard', 'extra-hard');
+      }
+    }
+
+    return coords.map(([x, z], i) => ({
       id: i,
-      position: [
-        (Math.random() - 0.5) * 20,
-        0,
-        (Math.random() - 0.5) * 20
-      ] as [number, number, number],
+      position: [x, 0, z] as [number, number, number],
       rotation: [0, Math.random() * Math.PI * 2, 0] as [number, number, number],
-      scale: 0.8 + Math.random() * 0.4
+      scale: 0.8 + Math.random() * 0.4,
+      hardVariant: hardVariants[i],
     }));
   }, []);
 
   const visibleGrasshoppers = grasshoppers.slice(0, bugCount);
 
   return (
-    <div className="w-full h-screen bg-sky-100 relative overflow-hidden font-sans">
-      {/* 3D Scene */}
-      <Canvas shadows>
-        <CameraSync 
-          zoomDistance={zoomDistance} 
-          setZoomDistance={setZoomDistance} 
-          followMode={followMode} 
-          isInteracting={isInteractingRef}
-        />
-        <CameraFollow 
-          enabled={followMode} 
-          targetId={followedBugId} 
-          positionsRef={positionsRef} 
-          zoomDistance={zoomDistance} 
-          isInteracting={isInteractingRef}
-        />
-        <TargetIndicator 
-          enabled={followMode} 
-          targetId={followedBugId} 
-          positionsRef={positionsRef} 
-        />
-        <MovementControls 
-          movement={movement} 
-          followMode={followMode} 
-        />
-        <PerspectiveCamera makeDefault position={[10, 8, 10]} fov={50} />
-        <OrbitControls 
-          makeDefault
-          enableDamping 
-          dampingFactor={0.05}
-          minDistance={2}
-          maxDistance={50}
-          maxPolarAngle={Math.PI / 2.1}
-          enableZoom={true}
-          enableRotate={true}
-          enablePan={false}
-          zoomSpeed={1.5}
-          domElement={typeof window !== 'undefined' ? document.body : undefined}
-          onChange={(e) => {
-            // Optional: could also sync here instead of useFrame
-          }}
-        />
-        
-        <Suspense fallback={null}>
-          <Meadow shadeSpots={SHADE_SPOTS} />
-          {visibleGrasshoppers.map((gh) => (
-            <Grasshopper 
-              key={gh.id}
-              id={gh.id}
-              position={gh.position} 
-              rotation={gh.rotation} 
-              scale={gh.scale} 
-              jumpingEnabled={jumpingEnabled}
-              allPositions={positionsRef}
-              shadeSpots={SHADE_SPOTS}
-              mode={mode}
+    <SceneErrorBoundary>
+    <div className={`w-full h-screen relative overflow-hidden font-sans ${analyzeMode ? 'bg-[#e9eee4]' : 'bg-sky-100'}`}>
+      {/* Single Shared 3D Scene Canvas */}
+      <Canvas shadows={{ type: THREE.PCFShadowMap }} dpr={[1, 1.5]} gl={{ antialias: true, powerPreference: 'high-performance' }}>
+        <XR store={store}>
+          {!analyzeMode ? (
+            <>
+              <CameraRig
+                zoomDistance={zoomDistance}
+                setZoomDistance={setZoomDistance}
+                zoomTargetRef={zoomTargetRef}
+                resetViewRef={resetViewRef}
+                followMode={followMode}
+                followedBugId={followedBugId}
+                onBreakFollow={() => setFollowMode(false)}
+                positionsRef={positionsRef}
+                movement={movement}
+                envMode={envMode}
+                isInteracting={isInteractingRef}
+                savedCamPosRef={savedCamPosRef}
+                savedTargetRef={savedTargetRef}
+              />
+              <TargetIndicator 
+                enabled={followMode} 
+                targetId={followedBugId} 
+                positionsRef={positionsRef}
+                envMode={envMode}
+              />
+              <PerspectiveCamera makeDefault position={savedCamPosRef.current} fov={50} />
+              <OrbitControls 
+                makeDefault
+                target={savedTargetRef.current}
+                enableDamping 
+                dampingFactor={0.08}
+                minDistance={2.2}
+                maxDistance={85}
+                minPolarAngle={0.12}
+                maxPolarAngle={Math.PI / 2 - 0.08}
+                enableZoom={true}
+                enableRotate={true}
+                enablePan={true}
+                screenSpacePanning={false}
+                rotateSpeed={0.8}
+                panSpeed={1.1}
+                zoomSpeed={1.1}
+              />
+            </>
+          ) : (
+            <AnalyzeScene
+              model={analyzeModel}
+              variant={analyzeVariant}
+              controlsRef={analyzeControlsRef}
             />
-          ))}
-          {/* Standard shadows from directional light are used instead of ContactShadows for better stability */}
-        </Suspense>
+          )}
+
+          <group visible={!analyzeMode}>
+            <Suspense fallback={null}>
+              {envMode === 'basic' ? (
+                <Meadow shadeSpots={SHADE_SPOTS} paused={analyzeMode} />
+              ) : (
+                <MeadowRealistic shadeSpots={SHADE_SPOTS} paused={analyzeMode} />
+              )}
+              {visibleGrasshoppers.map((gh) => (
+                <Grasshopper 
+                  key={gh.id}
+                  id={gh.id}
+                  position={gh.position} 
+                  rotation={gh.rotation} 
+                  scale={gh.scale} 
+                  jumpingEnabled={jumpingEnabled}
+                  allPositions={positionsRef}
+                  shadeSpots={SHADE_SPOTS}
+                  mode={mode}
+                  hardVariant={gh.hardVariant}
+                  envMode={envMode}
+                  paused={analyzeMode}
+                />
+              ))}
+              {/* Standard shadows from directional light are used instead of ContactShadows for better stability */}
+            </Suspense>
+          </group>
+        </XR>
       </Canvas>
 
+      {analyzeMode ? (
+        <AnalyzeOverlay
+          selectedModel={analyzeModel}
+          onModelChange={handleAnalyzeModelChange}
+          variant={analyzeVariant}
+          onVariantChange={setAnalyzeVariant}
+          controlsRef={analyzeControlsRef}
+          onExit={exitAnalyzeMode}
+        />
+      ) : (
+      <>
       {/* UI Overlay */}
       <div className="absolute top-0 left-0 w-full h-full p-6 pointer-events-none">
         {/* Top Left Controls */}
@@ -362,148 +591,303 @@ export default function App() {
                 <Bug className="text-lime-600 w-4 h-4" />
                 <h1 className="text-xs font-bold text-slate-800 uppercase tracking-tight">Meadow Calm</h1>
               </div>
-              <button 
-                onClick={() => window.location.reload()}
-                className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 transition-colors"
-                title="Reset All"
-              >
-                <RotateCcw size={14} />
-              </button>
+              <div className="flex items-center gap-1">
+                <button 
+                  onClick={() => window.location.reload()}
+                  className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 transition-colors"
+                  title="Reset All"
+                >
+                  <RotateCcw size={14} />
+                </button>
+                <button
+                  onClick={() => setControlsCollapsed(prev => !prev)}
+                  className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-500 transition-colors"
+                  title={controlsCollapsed ? "Expand Controls" : "Collapse Controls"}
+                  aria-expanded={!controlsCollapsed}
+                  aria-label={controlsCollapsed ? "Expand Controls" : "Collapse Controls"}
+                >
+                  {controlsCollapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+                </button>
+              </div>
             </div>
             
-            <div className="flex items-center gap-3 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
-              <div className="flex-1 flex flex-col">
-                <div className="flex justify-between items-center mb-1">
-                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Exposure</span>
-                  <span className="text-[10px] font-bold text-lime-600">{bugCount}</span>
+            {!controlsCollapsed && (
+              <>
+                <div className="flex items-center gap-3 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
+                  <div className="flex-1 flex flex-col">
+                    <div className="flex justify-between items-center mb-1">
+                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Exposure</span>
+                      <span className="text-[10px] font-bold text-lime-600">{bugCount}</span>
+                    </div>
+                    <input 
+                      type="range" 
+                      min="1" 
+                      max="25" 
+                      value={bugCount} 
+                      onChange={(e) => setBugCount(parseInt(e.target.value))}
+                      className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-lime-600"
+                    />
+                  </div>
+                  <div className="w-px h-6 bg-slate-200" />
+                  <button 
+                    onClick={() => setJumpingEnabled(!jumpingEnabled)}
+                    className={`p-2 rounded-lg transition-all ${
+                      jumpingEnabled 
+                        ? 'bg-lime-100 text-lime-700 shadow-sm shadow-lime-200' 
+                        : 'bg-slate-200 text-slate-500'
+                    }`}
+                    title={jumpingEnabled ? "Disable Jumping" : "Enable Jumping"}
+                  >
+                    {jumpingEnabled ? <Zap size={16} /> : <ZapOff size={16} />}
+                  </button>
                 </div>
-                <input 
-                  type="range" 
-                  min="1" 
-                  max="15" 
-                  value={bugCount} 
-                  onChange={(e) => setBugCount(parseInt(e.target.value))}
-                  className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-lime-600"
-                />
-              </div>
-              <div className="w-px h-6 bg-slate-200" />
-              <button 
-                onClick={() => setJumpingEnabled(!jumpingEnabled)}
-                className={`p-2 rounded-lg transition-all ${
-                  jumpingEnabled 
-                    ? 'bg-lime-100 text-lime-700 shadow-sm shadow-lime-200' 
-                    : 'bg-slate-200 text-slate-500'
-                }`}
-                title={jumpingEnabled ? "Disable Jumping" : "Enable Jumping"}
-              >
-                {jumpingEnabled ? <Zap size={16} /> : <ZapOff size={16} />}
-              </button>
-            </div>
 
-            <div className="flex items-center gap-3 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
-              <button
-                onClick={() => setMode(mode === 'easy' ? 'hard' : 'easy')}
-                className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg transition-all ${
-                  mode === 'easy'
-                    ? 'bg-lime-100 text-lime-700 shadow-sm shadow-lime-200'
-                    : 'bg-red-100 text-red-700 shadow-sm shadow-red-200'
-                }`}
-              >
-                {mode === 'easy' ? <Leaf size={16} /> : <Skull size={16} />}
-                <span className="text-[10px] font-bold uppercase tracking-wider">
-                  {mode === 'easy' ? 'Easy Mode' : 'Hard Mode'}
-                </span>
-              </button>
-              
-              <button
-                onClick={() => setFollowMode(!followMode)}
-                className={`p-2 rounded-lg transition-all ${
-                  followMode 
-                    ? 'bg-blue-100 text-blue-700 shadow-sm shadow-blue-200' 
-                    : 'bg-slate-200 text-slate-500'
-                }`}
-                title={followMode ? "Disable Follow Mode" : "Enable Follow Mode"}
-              >
-                {followMode ? <Eye size={16} /> : <EyeOff size={16} />}
-              </button>
-            </div>
+                {/* Difficulty Mode Selector */}
+                <div className="flex flex-col gap-1.5 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Difficulty</span>
+                    <span className={`text-[9px] font-bold uppercase ${
+                      mode === 'easy' ? 'text-lime-700' : 'text-rose-600'
+                    }`}>
+                      {mode === 'easy' ? 'Easy' : 'Hard'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      onClick={() => setMode('easy')}
+                      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-all ${
+                        mode === 'easy'
+                          ? 'bg-lime-100 text-lime-800 shadow-sm font-bold border border-lime-300'
+                          : 'bg-white/60 text-slate-500 hover:bg-slate-100'
+                      }`}
+                      title="Easy: Simplified realistic grasshoppers"
+                    >
+                      <Leaf size={12} />
+                      <span className="text-[9px] uppercase tracking-wider">Easy</span>
+                    </button>
+                    <button
+                      onClick={() => setMode('hard')}
+                      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-all ${
+                        mode === 'hard'
+                          ? 'bg-rose-100 text-rose-800 shadow-sm font-bold border border-rose-300'
+                          : 'bg-white/60 text-slate-500 hover:bg-slate-100'
+                      }`}
+                      title="Hard: Random mix of lifelike & Lubber grasshoppers"
+                    >
+                      <Flame size={12} />
+                      <span className="text-[9px] uppercase tracking-wider">Hard</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Environment Realism Selector */}
+                <div className="flex flex-col gap-1.5 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Environment</span>
+                    <span className={`text-[9px] font-bold uppercase ${
+                      envMode === 'basic' ? 'text-slate-600' : 'text-emerald-700'
+                    }`}>
+                      {envMode === 'basic' ? 'Basic' : 'Realistic'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      onClick={() => setEnvMode('basic')}
+                      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-all ${
+                        envMode === 'basic'
+                          ? 'bg-slate-200 text-slate-800 shadow-sm font-bold border border-slate-300'
+                          : 'bg-white/60 text-slate-500 hover:bg-slate-100'
+                      }`}
+                      title="Basic: Flat stylized meadow"
+                    >
+                      <Box size={12} />
+                      <span className="text-[9px] uppercase tracking-wider">Basic</span>
+                    </button>
+                    <button
+                      onClick={() => setEnvMode('realistic')}
+                      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-all ${
+                        envMode === 'realistic'
+                          ? 'bg-emerald-100 text-emerald-800 shadow-sm font-bold border border-emerald-300'
+                          : 'bg-white/60 text-slate-500 hover:bg-slate-100'
+                      }`}
+                      title="Realistic: Rolling hills, real grass blades, and wildflowers"
+                    >
+                      <Trees size={12} />
+                      <span className="text-[9px] uppercase tracking-wider">Realistic</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Follow Mode Bar */}
+                <div className="flex items-center justify-between gap-2 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
+                  <div className="flex items-center gap-1.5">
+                    <Eye size={14} className={followMode ? "text-blue-600" : "text-slate-400"} />
+                    <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">
+                      {followMode ? "Tracking" : "Follow Cam"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {followMode && bugCount > 1 && (
+                      <button
+                        onClick={handleNextBug}
+                        className="p-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 transition-colors border border-blue-200"
+                        title="Track Next Grasshopper"
+                      >
+                        <Shuffle size={12} />
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setFollowMode(!followMode)}
+                      className={`py-1 px-2.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all ${
+                        followMode 
+                          ? 'bg-blue-100 text-blue-700 shadow-sm shadow-blue-200 border border-blue-300' 
+                          : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                      }`}
+                      title={followMode ? "Disable Follow Mode" : "Enable Follow Mode"}
+                    >
+                      {followMode ? "Active" : "Enable"}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Zoom Bar - Moved under the control box for a cleaner left-side grouping */}
-          <div 
-            className="bg-white/80 backdrop-blur-md p-2 py-4 rounded-full shadow-xl border border-white/50 flex flex-col items-center gap-4 w-10"
-          >
-            <button 
-              onClick={() => setZoomDistance(prev => Math.max(2, prev - 5))}
-              className="p-1.5 hover:bg-lime-100 rounded-full transition-colors text-slate-600 hover:text-lime-700"
-              title="Zoom In"
+          {!controlsCollapsed && (
+            <div 
+              className="bg-white/80 backdrop-blur-md p-2 py-4 rounded-full shadow-xl border border-white/50 flex flex-col items-center gap-4 w-10"
             >
-              <ZoomIn size={16} />
-            </button>
-            
-            <div className="h-32 w-1 relative flex items-center justify-center">
-              <input 
-                type="range" 
-                min="2" 
-                max="50" 
-                step="0.1" 
-                value={52 - zoomDistance} 
-                onChange={(e) => setZoomDistance(52 - parseFloat(e.target.value))}
-                className="absolute w-28 -rotate-90 cursor-pointer accent-lime-600 appearance-none bg-slate-200 h-1 rounded-full"
-                style={{ transformOrigin: 'center' }}
-              />
-            </div>
+              <button 
+                onClick={() => applyUiZoom(zoomDistance - 8)}
+                className="p-1.5 hover:bg-lime-100 rounded-full transition-colors text-slate-600 hover:text-lime-700"
+                title="Zoom In"
+              >
+                <ZoomIn size={16} />
+              </button>
+              
+              <div className="h-32 w-1 relative flex items-center justify-center">
+                <input 
+                  type="range" 
+                  min="2.2" 
+                  max="85" 
+                  step="0.2" 
+                  value={87.2 - THREE.MathUtils.clamp(zoomDistance, 2.2, 85)} 
+                  onChange={(e) => applyUiZoom(87.2 - parseFloat(e.target.value))}
+                  className="absolute w-28 -rotate-90 cursor-pointer accent-lime-600 appearance-none bg-slate-200 h-1 rounded-full"
+                  style={{ transformOrigin: 'center' }}
+                />
+              </div>
 
-            <button 
-              onClick={() => setZoomDistance(prev => Math.min(50, prev + 5))}
-              className="p-1.5 hover:bg-lime-100 rounded-full transition-colors text-slate-600 hover:text-lime-700"
-              title="Zoom Out"
-            >
-              <ZoomOut size={16} />
-            </button>
-          </div>
+              <button 
+                onClick={() => applyUiZoom(zoomDistance + 8)}
+                className="p-1.5 hover:bg-lime-100 rounded-full transition-colors text-slate-600 hover:text-lime-700"
+                title="Zoom Out"
+              >
+                <ZoomOut size={16} />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Interaction Hint & Movement Controls */}
-      <div className="absolute bottom-6 right-6 pointer-events-none flex flex-col items-end gap-6">
-        {/* Movement Controls */}
-        <div 
-          className="pointer-events-auto bg-white/80 backdrop-blur-md p-3 rounded-3xl shadow-2xl border border-white/50 flex flex-col items-center gap-2"
+      {/* VR & Analyze Controls */}
+      <div className="absolute bottom-6 left-6 pointer-events-auto flex flex-wrap items-center gap-2.5">
+        <button 
+          onClick={() => store.enterVR()}
+          className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white p-3 px-5 rounded-2xl shadow-xl transition-all border border-indigo-500"
+          title="Enter VR Mode"
         >
+          <Glasses size={20} />
+          <span className="font-bold uppercase tracking-wider text-xs">Enter VR</span>
+        </button>
+        <button 
+          onClick={enterAnalyzeMode}
+          className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white p-3 px-5 rounded-2xl shadow-xl transition-all border border-emerald-500"
+          title="Open Full Screen Grasshopper Inspector"
+        >
+          <Microscope size={20} />
+          <span className="font-bold uppercase tracking-wider text-xs">Enter Analyze</span>
+        </button>
+      </div>
+
+      {/* Interaction Hint & 4-Way Movement D-Pad */}
+      <div className="absolute bottom-6 right-6 pointer-events-none flex flex-col items-end gap-3">
+        {/* 4-Way Ground Movement Pad + Reset View */}
+        <div 
+          className="pointer-events-auto bg-white/80 backdrop-blur-md p-2 rounded-3xl shadow-2xl border border-white/50 grid grid-cols-3 gap-1.5"
+        >
+          <div />
           <button 
             onPointerDown={() => setMovement(m => ({ ...m, forward: true }))}
             onPointerUp={() => setMovement(m => ({ ...m, forward: false }))}
             onPointerLeave={() => setMovement(m => ({ ...m, forward: false }))}
-            className={`p-4 rounded-2xl transition-all ${movement.forward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Move Forward"
+            onPointerCancel={() => setMovement(m => ({ ...m, forward: false }))}
+            className={`p-3 rounded-2xl transition-all ${movement.forward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+            title="Move Forward (W / Up)"
           >
-            <ArrowUp size={24} />
+            <ArrowUp size={20} />
           </button>
+          <div />
+
+          <button 
+            onPointerDown={() => setMovement(m => ({ ...m, left: true }))}
+            onPointerUp={() => setMovement(m => ({ ...m, left: false }))}
+            onPointerLeave={() => setMovement(m => ({ ...m, left: false }))}
+            onPointerCancel={() => setMovement(m => ({ ...m, left: false }))}
+            className={`p-3 rounded-2xl transition-all ${movement.left ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+            title="Move Left (A / Left)"
+          >
+            <ArrowLeft size={20} />
+          </button>
+          <button 
+            onClick={handleResetView}
+            className="p-3 rounded-2xl bg-slate-100 text-slate-600 hover:bg-lime-100 hover:text-lime-700 active:scale-95 transition-all"
+            title="Reset Camera View (R)"
+          >
+            <LocateFixed size={18} />
+          </button>
+          <button 
+            onPointerDown={() => setMovement(m => ({ ...m, right: true }))}
+            onPointerUp={() => setMovement(m => ({ ...m, right: false }))}
+            onPointerLeave={() => setMovement(m => ({ ...m, right: false }))}
+            onPointerCancel={() => setMovement(m => ({ ...m, right: false }))}
+            className={`p-3 rounded-2xl transition-all ${movement.right ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+            title="Move Right (D / Right)"
+          >
+            <ArrowRight size={20} />
+          </button>
+
+          <div />
           <button 
             onPointerDown={() => setMovement(m => ({ ...m, backward: true }))}
             onPointerUp={() => setMovement(m => ({ ...m, backward: false }))}
             onPointerLeave={() => setMovement(m => ({ ...m, backward: false }))}
-            className={`p-4 rounded-2xl transition-all ${movement.backward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Move Backward"
+            onPointerCancel={() => setMovement(m => ({ ...m, backward: false }))}
+            className={`p-3 rounded-2xl transition-all ${movement.backward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+            title="Move Backward (S / Down)"
           >
-            <ArrowDown size={24} />
+            <ArrowDown size={20} />
           </button>
+          <div />
         </div>
 
-        <div className="flex items-center gap-3 text-slate-400 bg-white/40 backdrop-blur-sm px-4 py-2 rounded-full border border-white/20">
-          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest">
-            <ZoomIn size={12} />
-            Scroll to Zoom
+        <div className="hidden sm:flex items-center gap-2.5 text-slate-500 bg-white/70 backdrop-blur-sm px-3.5 py-1.5 rounded-full border border-white/40 shadow-sm">
+          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider">
+            <Move size={11} className="text-lime-600" />
+            Drag: Orbit • Right-Drag: Pan
           </div>
           <div className="w-px h-3 bg-slate-300" />
-          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest">
-            <RotateCcw size={12} />
-            W/S to Move
+          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider">
+            <ZoomIn size={11} className="text-lime-600" />
+            Scroll: Zoom • WASD: Move
           </div>
         </div>
       </div>
+      </>
+      )}
     </div>
+    </SceneErrorBoundary>
   );
 }
 
