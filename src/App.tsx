@@ -43,6 +43,8 @@ type MovementState = {
   backward: boolean;
   left: boolean;
   right: boolean;
+  rotateLeft: boolean;
+  rotateRight: boolean;
 };
 
 // Unified camera controller for Orbit, Pan, Zoom, 4-way movement, Follow Cam, and Terrain clamping
@@ -132,8 +134,9 @@ const CameraRig = ({
       return;
     }
 
-    // 2. 4-Way Ground Movement (WASD / Arrow keys / D-Pad)
+    // 2. 4-Way Ground Movement (W/S, Arrow keys, D-Pad) & Camera Rotation (A/D)
     const isMoving = movement.forward || movement.backward || movement.left || movement.right;
+    const isRotating = movement.rotateLeft || movement.rotateRight;
     if (isMoving) {
       if (followMode) {
         onBreakFollow();
@@ -158,6 +161,16 @@ const CameraRig = ({
 
       target.add(_moveDelta);
       camera.position.add(_moveDelta);
+    }
+
+    if (isRotating) {
+      const rotateSpeed = 1.6 * clampedDelta;
+      const angle = (movement.rotateLeft ? 1 : 0) * rotateSpeed - (movement.rotateRight ? 1 : 0) * rotateSpeed;
+      if (angle !== 0) {
+        _dir.subVectors(camera.position, target);
+        _dir.applyAxisAngle(UP_AXIS, angle);
+        camera.position.copy(target).add(_dir);
+      }
     }
 
     // 3. Follow Mode (tracks grasshopper smoothly while preserving user's orbit angle & zoom)
@@ -322,7 +335,9 @@ export default function App() {
     forward: false,
     backward: false,
     left: false,
-    right: false
+    right: false,
+    rotateLeft: false,
+    rotateRight: false
   });
   
   // Shared registry for collision detection
@@ -333,7 +348,7 @@ export default function App() {
   const zoomTargetRef = useRef<number | null>(null);
   const resetViewRef = useRef(false);
   const enterAnalyzeMode = () => {
-    setMovement({ forward: false, backward: false, left: false, right: false });
+    setMovement({ forward: false, backward: false, left: false, right: false, rotateLeft: false, rotateRight: false });
     setAnalyzeModel(mode === 'easy' ? 'classic' : 'lubber');
     setAnalyzeVariant(0);
     setAnalyzeMode(true);
@@ -379,15 +394,17 @@ export default function App() {
     };
   }, [analyzeMode]);
 
-  // Keyboard controls (WASD / Arrow keys to move, R to reset camera view)
+  // Keyboard controls (W/S & Arrow keys to move, A/D to rotate camera, R to reset camera view)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (analyzeMode || e.metaKey || e.ctrlKey || e.altKey) return;
       switch (e.key.toLowerCase()) {
         case 'w': case 'arrowup': setMovement(m => ({ ...m, forward: true })); break;
         case 's': case 'arrowdown': setMovement(m => ({ ...m, backward: true })); break;
-        case 'a': case 'arrowleft': setMovement(m => ({ ...m, left: true })); break;
-        case 'd': case 'arrowright': setMovement(m => ({ ...m, right: true })); break;
+        case 'arrowleft': setMovement(m => ({ ...m, left: true })); break;
+        case 'arrowright': setMovement(m => ({ ...m, right: true })); break;
+        case 'a': setMovement(m => ({ ...m, rotateLeft: true })); break;
+        case 'd': setMovement(m => ({ ...m, rotateRight: true })); break;
         case 'r': handleResetView(); break;
       }
     };
@@ -395,12 +412,14 @@ export default function App() {
       switch (e.key.toLowerCase()) {
         case 'w': case 'arrowup': setMovement(m => ({ ...m, forward: false })); break;
         case 's': case 'arrowdown': setMovement(m => ({ ...m, backward: false })); break;
-        case 'a': case 'arrowleft': setMovement(m => ({ ...m, left: false })); break;
-        case 'd': case 'arrowright': setMovement(m => ({ ...m, right: false })); break;
+        case 'arrowleft': setMovement(m => ({ ...m, left: false })); break;
+        case 'arrowright': setMovement(m => ({ ...m, right: false })); break;
+        case 'a': setMovement(m => ({ ...m, rotateLeft: false })); break;
+        case 'd': setMovement(m => ({ ...m, rotateRight: false })); break;
       }
     };
     const handleBlur = () => {
-      setMovement({ forward: false, backward: false, left: false, right: false });
+      setMovement({ forward: false, backward: false, left: false, right: false, rotateLeft: false, rotateRight: false });
     };
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
@@ -836,7 +855,7 @@ export default function App() {
             onPointerLeave={() => setMovement(m => ({ ...m, left: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, left: false }))}
             className={`p-3 rounded-2xl transition-all ${movement.left ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Move Left (A / Left)"
+            title="Move Left (Left Arrow)"
           >
             <ArrowLeft size={20} />
           </button>
@@ -853,7 +872,7 @@ export default function App() {
             onPointerLeave={() => setMovement(m => ({ ...m, right: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, right: false }))}
             className={`p-3 rounded-2xl transition-all ${movement.right ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Move Right (D / Right)"
+            title="Move Right (Right Arrow)"
           >
             <ArrowRight size={20} />
           </button>
@@ -880,7 +899,7 @@ export default function App() {
           <div className="w-px h-3 bg-slate-300" />
           <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider">
             <ZoomIn size={11} className="text-lime-600" />
-            Scroll: Zoom • WASD: Move
+            Scroll: Zoom • W/S: Move • A/D: Rotate
           </div>
         </div>
       </div>
