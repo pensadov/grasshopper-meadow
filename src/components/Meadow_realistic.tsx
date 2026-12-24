@@ -456,7 +456,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       <mesh geometry={assets.terrainGeo} receiveShadow>
         <meshStandardMaterial
           map={assets.textures.groundColor}
-          bumpMap={assets.textures.groundBump}
+          bumpMap={IS_MOBILE_DEVICE ? undefined : assets.textures.groundBump}
           bumpScale={0.08}
           vertexColors
           roughness={0.94}
@@ -528,7 +528,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       >
         <meshStandardMaterial
           map={assets.textures.rockColor}
-          bumpMap={assets.textures.rockBump}
+          bumpMap={IS_MOBILE_DEVICE ? undefined : assets.textures.rockBump}
           bumpScale={0.04}
           roughness={0.88}
           envMapIntensity={0}
@@ -559,7 +559,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
               >
                 <meshStandardMaterial
                   map={assets.textures.rockColor}
-                  bumpMap={assets.textures.rockBump}
+                  bumpMap={IS_MOBILE_DEVICE ? undefined : assets.textures.rockBump}
                   bumpScale={0.06}
                   roughness={0.86}
                   envMapIntensity={0}

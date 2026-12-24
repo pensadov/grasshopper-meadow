@@ -29,8 +29,8 @@ export function createTextureFromCanvas(
       const data = new Uint8Array(imgData.data.buffer);
       const dataTex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
       dataTex.flipY = true;
-      dataTex.generateMipmaps = true;
-      dataTex.minFilter = THREE.LinearMipmapLinearFilter;
+      dataTex.generateMipmaps = false;
+      dataTex.minFilter = THREE.LinearFilter;
       dataTex.magFilter = THREE.LinearFilter;
       dataTex.needsUpdate = true;
       // Release 2D canvas GPU surface immediately
