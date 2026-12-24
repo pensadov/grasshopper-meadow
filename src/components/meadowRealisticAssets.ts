@@ -20,11 +20,12 @@ export interface MeadowTextures {
   dispose: () => void;
 }
 
-export function createMeadowTextures(): MeadowTextures {
+export function createMeadowTextures(lowMem = false): MeadowTextures {
   const rng = mulberry32(42071);
 
   // 1. Ground Loam / Moss / Turf Albedo & Bump
-  const gSize = 512;
+  const gSize = lowMem ? 256 : 512;
+  const gScale = gSize / 512;
   const gColorCanvas = document.createElement('canvas');
   gColorCanvas.width = gSize;
   gColorCanvas.height = gSize;
@@ -50,10 +51,11 @@ export function createMeadowTextures(): MeadowTextures {
   ];
 
   // Soft blotches with tile-wrap stamping
-  for (let i = 0; i < 420; i++) {
+  const blotchCount = lowMem ? 140 : 420;
+  for (let i = 0; i < blotchCount; i++) {
     const x = rng() * gSize;
     const y = rng() * gSize;
-    const r = 10 + rng() * 34;
+    const r = (10 + rng() * 34) * gScale;
     const col = soilPatches[Math.floor(rng() * soilPatches.length)];
     const bumpVal = Math.floor(85 + rng() * 90);
 
@@ -83,10 +85,11 @@ export function createMeadowTextures(): MeadowTextures {
   }
 
   // Fine thatch fibers, soil grit & clover specks
-  for (let i = 0; i < 3600; i++) {
+  const fiberCount = lowMem ? 900 : 3600;
+  for (let i = 0; i < fiberCount; i++) {
     const x = rng() * gSize;
     const y = rng() * gSize;
-    const len = 2 + rng() * 7;
+    const len = (2 + rng() * 7) * gScale;
     const ang = rng() * Math.PI * 2;
     const tone = rng();
     gCtx.strokeStyle =
@@ -95,7 +98,7 @@ export function createMeadowTextures(): MeadowTextures {
         : tone < 0.65
         ? 'rgba(66, 94, 30, 0.42)'
         : 'rgba(54, 44, 28, 0.35)';
-    gCtx.lineWidth = 0.8 + rng() * 1.2;
+    gCtx.lineWidth = (0.8 + rng() * 1.2) * gScale;
     gCtx.beginPath();
     gCtx.moveTo(x, y);
     gCtx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
@@ -110,16 +113,17 @@ export function createMeadowTextures(): MeadowTextures {
   groundColor.colorSpace = THREE.SRGBColorSpace;
   groundColor.wrapS = groundColor.wrapT = THREE.RepeatWrapping;
   groundColor.repeat.set(16, 16);
-  groundColor.anisotropy = 4;
+  groundColor.anisotropy = lowMem ? 1 : 4;
 
   const groundBump = new THREE.CanvasTexture(gBumpCanvas);
   groundBump.colorSpace = THREE.NoColorSpace;
   groundBump.wrapS = groundBump.wrapT = THREE.RepeatWrapping;
   groundBump.repeat.set(16, 16);
-  groundBump.anisotropy = 4;
+  groundBump.anisotropy = lowMem ? 1 : 4;
 
   // 2. Mossy Limestone / Granite Rock Texture
-  const rSize = 256;
+  const rSize = lowMem ? 128 : 256;
+  const rScale = rSize / 256;
   const rColorCanvas = document.createElement('canvas');
   rColorCanvas.width = rSize;
   rColorCanvas.height = rSize;
@@ -135,10 +139,11 @@ export function createMeadowTextures(): MeadowTextures {
   rbCtx.fillStyle = '#808080';
   rbCtx.fillRect(0, 0, rSize, rSize);
 
-  for (let i = 0; i < 650; i++) {
+  const rockBlotches = lowMem ? 220 : 650;
+  for (let i = 0; i < rockBlotches; i++) {
     const x = rng() * rSize;
     const y = rng() * rSize;
-    const rad = 2 + rng() * 14;
+    const rad = (2 + rng() * 14) * rScale;
     const isMoss = rng() > 0.72;
     rCtx.fillStyle = isMoss
       ? `rgba(${68 + Math.floor(rng() * 35)}, ${94 + Math.floor(rng() * 40)}, ${42 + Math.floor(rng() * 20)}, ${0.28 + rng() * 0.3})`
@@ -155,7 +160,8 @@ export function createMeadowTextures(): MeadowTextures {
   }
 
   // Fine mineral grain
-  for (let i = 0; i < 1800; i++) {
+  const rockGrains = lowMem ? 450 : 1800;
+  for (let i = 0; i < rockGrains; i++) {
     const x = rng() * rSize;
     const y = rng() * rSize;
     const v = 70 + Math.floor(rng() * 120);
@@ -637,7 +643,7 @@ export function applyMeadowWind(
         #else
           windWorldXZ = vec2(modelMatrix[3][0], modelMatrix[3][2]);
         #endif
-        float windH = pow(clamp(position.y, 0.0, 2.0), 1.55);
+        float windH = pow(max(clamp(position.y, 0.0, 2.0), 0.0001), 1.55);
         float gustWave = sin(uWindTime * 1.45 + windWorldXZ.x * 0.24 + windWorldXZ.y * 0.18);
         float microFlutter = cos(uWindTime * 3.1 + windWorldXZ.x * 0.85 - windWorldXZ.y * 0.72) * 0.35;
         float sway = (gustWave + microFlutter) * uWindStrength * windH;

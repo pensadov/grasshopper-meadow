@@ -5,6 +5,7 @@ import {
   getUltraHardGeometries,
   getUltraHardTextures,
 } from './grasshopperUltraHardAssets';
+import { IS_MOBILE_DEVICE } from '../utils/device';
 
 interface GrasshopperModelProps {
   rightLegRef: React.RefObject<THREE.Group | null>;
@@ -223,14 +224,15 @@ export const GrasshopperUltraHard: React.FC<GrasshopperModelProps> = React.memo(
   const isCloseup = detail === 'closeup';
   const { gl } = useThree();
   const maxAnisotropy = useMemo(
-    () => Math.min(8, gl.capabilities.getMaxAnisotropy?.() || 4),
+    () => (IS_MOBILE_DEVICE ? 1 : Math.min(8, gl.capabilities.getMaxAnisotropy?.() || 4)),
     [gl]
   );
 
+  const effectiveVariant = IS_MOBILE_DEVICE && !isCloseup ? 0 : variant;
   const geos = useMemo(() => getUltraHardGeometries(detail), [detail]);
   const tex = useMemo(
-    () => getUltraHardTextures(variant, maxAnisotropy, isCloseup),
-    [variant, maxAnisotropy, isCloseup]
+    () => getUltraHardTextures(effectiveVariant, maxAnisotropy, isCloseup),
+    [effectiveVariant, maxAnisotropy, isCloseup]
   );
 
   const palpsRef = useRef<THREE.Group>(null);
@@ -254,7 +256,7 @@ export const GrasshopperUltraHard: React.FC<GrasshopperModelProps> = React.memo(
     });
   }, []);
 
-  const vIdx = ((variant % 3) + 3) % 3;
+  const vIdx = ((effectiveVariant % 3) + 3) % 3;
   const materials = useMemo(() => {
     const cacheKey = `${vIdx}:${highlighted ? 1 : 0}:${isCloseup ? 'c' : 'm'}`;
     let matSet = ultraHardMaterialCache.get(cacheKey);

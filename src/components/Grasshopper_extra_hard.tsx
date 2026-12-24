@@ -6,6 +6,7 @@ import {
   getGrasshopperTextures,
   MORPH_PALETTES,
 } from './grasshopperExtraHardAssets';
+import { IS_MOBILE_DEVICE } from '../utils/device';
 
 interface GrasshopperModelProps {
   rightLegRef: React.RefObject<THREE.Group | null>;
@@ -216,11 +217,14 @@ export const GrasshopperExtraHard: React.FC<GrasshopperModelProps> = React.memo(
   const isCloseup = detail === 'closeup';
   const { gl } = useThree();
   const maxAnisotropy = useMemo(
-    () => Math.min(8, gl.capabilities.getMaxAnisotropy?.() || 4),
+    () => (IS_MOBILE_DEVICE ? 1 : Math.min(8, gl.capabilities.getMaxAnisotropy?.() || 4)),
     [gl]
   );
 
-  const morphIdx = ((variant % MORPH_PALETTES.length) + MORPH_PALETTES.length) % MORPH_PALETTES.length;
+  const morphIdx =
+    IS_MOBILE_DEVICE && !isCloseup
+      ? 0
+      : ((variant % MORPH_PALETTES.length) + MORPH_PALETTES.length) % MORPH_PALETTES.length;
   const pal = MORPH_PALETTES[morphIdx];
 
   const geos = useMemo(() => getGrasshopperGeometries(detail), [detail]);
