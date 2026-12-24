@@ -82,9 +82,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     const tPos = terrainGeo.attributes.position;
     const tColors = new Float32Array(tPos.count * 3);
 
-    const valleyCol = new THREE.Color('#4a6627');
-    const meadowCol = new THREE.Color('#6f9637');
-    const crestCol = new THREE.Color('#95a846');
+    const valleyCol = new THREE.Color('#c2d6a4');
+    const meadowCol = new THREE.Color('#e2edd0');
+    const crestCol = new THREE.Color('#f5f2dc');
     const tmpCol = new THREE.Color();
 
     for (let i = 0; i < tPos.count; i++) {
@@ -585,11 +585,11 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       {/* Warm Golden-Afternoon Sky & Sun Lighting */}
       {!paused && (
         <>
-          <hemisphereLight args={['#bae6fd', '#3f6212', 0.65]} />
+          <hemisphereLight args={['#e0f2fe', '#769e38', 1.15]} />
           <directionalLight
             position={[28, 26, 16]}
             color="#fffbeb"
-            intensity={1.5}
+            intensity={2.1}
             castShadow={!IS_MOBILE_DEVICE}
             shadow-mapSize={[512, 512]}
             shadow-bias={-0.0005}
