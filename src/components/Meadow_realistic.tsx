@@ -14,6 +14,7 @@ import {
   createSculptedRockGeometry,
   createFernClusterGeometry,
   applyMeadowWind,
+  applyAntiTileTerrain,
 } from './meadowRealisticAssets';
 
 interface MeadowRealisticProps {
@@ -21,13 +22,13 @@ interface MeadowRealisticProps {
   paused?: boolean;
 }
 
-const GRASS_COUNT = IS_MOBILE_DEVICE ? 2600 : 3800;
-const STALK_COUNT = IS_MOBILE_DEVICE ? 140 : 220;
-const DAISY_COUNT = IS_MOBILE_DEVICE ? 55 : 85;
-const BUTTERCUP_COUNT = IS_MOBILE_DEVICE ? 55 : 80;
-const CLOVER_COUNT = IS_MOBILE_DEVICE ? 50 : 75;
-const PEBBLE_COUNT = IS_MOBILE_DEVICE ? 45 : 70;
-const LEAF_COUNT = IS_MOBILE_DEVICE ? 28 : 40;
+const GRASS_COUNT = IS_MOBILE_DEVICE ? 2600 : 4200;
+const STALK_COUNT = IS_MOBILE_DEVICE ? 180 : 280;
+const DAISY_COUNT = IS_MOBILE_DEVICE ? 75 : 120;
+const BUTTERCUP_COUNT = IS_MOBILE_DEVICE ? 75 : 115;
+const CLOVER_COUNT = IS_MOBILE_DEVICE ? 65 : 100;
+const PEBBLE_COUNT = IS_MOBILE_DEVICE ? 55 : 85;
+const LEAF_COUNT = IS_MOBILE_DEVICE ? 35 : 55;
 
 const UP_VEC = new THREE.Vector3(0, 1, 0);
 
@@ -72,8 +73,8 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
   // Build procedural textures, terrain mesh, geometries, and wind-animated materials
   const assets = useMemo(() => {
     const textures = createMeadowTextures(IS_MOBILE_DEVICE);
-    textures.groundColor.repeat.set(30, 30);
-    textures.groundBump.repeat.set(30, 30);
+    textures.groundColor.repeat.set(22, 22);
+    textures.groundBump.repeat.set(22, 22);
 
     // Rolling hills terrain mesh
     const terrainSegs = IS_MOBILE_DEVICE ? 48 : 64;
@@ -82,9 +83,10 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     const tPos = terrainGeo.attributes.position;
     const tColors = new Float32Array(tPos.count * 3);
 
-    const valleyCol = new THREE.Color('#c2d6a4');
-    const meadowCol = new THREE.Color('#e2edd0');
-    const crestCol = new THREE.Color('#f5f2dc');
+    const valleyCol = new THREE.Color('#b8cf96');
+    const meadowCol = new THREE.Color('#dce9c4');
+    const crestCol = new THREE.Color('#f4eed2');
+    const warmPatchCol = new THREE.Color('#e6e2b4');
     const tmpCol = new THREE.Color();
 
     for (let i = 0; i < tPos.count; i++) {
@@ -99,12 +101,31 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       } else {
         tmpCol.lerpColors(meadowCol, crestCol, (heightNorm - 0.45) / 0.55);
       }
+      // Subtle broad sunlit meadow warmth drifts across the hills
+      const drift =
+        0.5 +
+        0.28 * Math.sin(x * 0.045 + 0.7) * Math.cos(z * 0.038 - 0.5) +
+        0.22 * Math.sin((x - z) * 0.032 + 1.4);
+      if (drift > 0.52) {
+        tmpCol.lerp(warmPatchCol, THREE.MathUtils.clamp((drift - 0.52) * 0.9, 0, 0.35));
+      }
       tColors[i * 3] = tmpCol.r;
       tColors[i * 3 + 1] = tmpCol.g;
       tColors[i * 3 + 2] = tmpCol.b;
     }
     terrainGeo.setAttribute('color', new THREE.BufferAttribute(tColors, 3));
     terrainGeo.computeVertexNormals();
+
+    const terrainMat = new THREE.MeshStandardMaterial({
+      map: textures.groundColor,
+      bumpMap: IS_MOBILE_DEVICE ? undefined : textures.groundBump,
+      bumpScale: 0.06,
+      vertexColors: true,
+      roughness: 0.94,
+      metalness: 0.01,
+      envMapIntensity: 0,
+    });
+    applyAntiTileTerrain(terrainMat);
 
     const grassGeo = createGrassBladeGeometry();
     const stalkGeo = createSeedStalkGeometry();
@@ -179,6 +200,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     return {
       textures,
       terrainGeo,
+      terrainMat,
       grassGeo,
       stalkGeo,
       flowers,
@@ -195,6 +217,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       dispose: () => {
         textures.dispose();
         terrainGeo.dispose();
+        terrainMat.dispose();
         grassGeo.dispose();
         stalkGeo.dispose();
         flowers.dispose();
@@ -252,40 +275,40 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       matrix.compose(pos, quat, scl);
     };
 
-    // 1. Real Grass Carpet
+    // 1. Real Grass Carpet (multi-blade tufts clustered naturally across the meadow & hills)
     if (grassRef.current) {
       const grassPalette = [
-        '#84cc16',
-        '#9ee63e',
-        '#74b822',
-        '#a8d64c',
-        '#5d941c',
-        '#c2cc58', // subtle warm straw accent
+        '#7cb82f',
+        '#93ce3e',
+        '#6da828',
+        '#a5d64c',
+        '#5d9424',
+        '#b8c958', // subtle sunlit straw accent
       ];
 
       let placed = 0;
       let guard = 0;
       while (placed < GRASS_COUNT && guard < GRASS_COUNT * 4) {
         guard++;
-        // Concentrate more densely in visible foreground/midground meadow
-        const inCore = placed < GRASS_COUNT * 0.72;
-        const spread = inCore ? 92 : 168;
-        const x = (rng() - 0.5) * spread;
-        const z = (rng() - 0.5) * spread;
+        // Smooth radial falloff from the main meadow bowl up the surrounding hills (no square edge)
+        const ang = rng() * Math.PI * 2;
+        const radialBias = rng() < 0.78 ? Math.pow(rng(), 0.62) * 48 : 34 + rng() * 58;
+        const x = Math.cos(ang) * radialBias;
+        const z = Math.sin(ang) * radialBias;
 
-        // Organic patch noise to create subtle natural thinings/soil pockets
+        // Organic patch noise to create natural clumps & gentle openings
         const patch =
-          Math.sin(x * 0.34 + 0.5) * Math.cos(z * 0.31 - 0.4) +
-          Math.sin((x - z) * 0.19) * 0.6;
-        if (patch < -0.92 && rng() < 0.75) continue;
+          Math.sin(x * 0.22 + 0.5) * Math.cos(z * 0.19 - 0.4) +
+          Math.sin((x - z) * 0.14) * 0.6;
+        if (patch < -0.72 && rng() < 0.7) continue;
 
-        const dist = Math.hypot(x, z);
-        const outerGrow = THREE.MathUtils.smoothstep(dist, 32, 78);
-        const h = (0.14 + rng() * 0.21) + outerGrow * (0.12 + rng() * 0.22);
-        const w = 0.75 + rng() * 0.75;
+        const dist = radialBias;
+        const outerGrow = THREE.MathUtils.smoothstep(dist, 28, 78);
+        const h = (0.30 + rng() * 0.34) + outerGrow * (0.24 + rng() * 0.34);
+        const w = (1.15 + rng() * 0.85) + outerGrow * 0.5;
         const yaw = rng() * Math.PI * 2;
 
-        setTerrainAlignedMatrix(x, z, yaw, w, h, w, 0.35, -0.015);
+        setTerrainAlignedMatrix(x, z, yaw, w, h, w, 0.35, -0.02);
         grassRef.current.setMatrixAt(placed, matrix);
 
         // Slight warmth boost on hill crests
@@ -307,14 +330,14 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       for (let i = 0; i < STALK_COUNT; i++) {
         // Favor hill rims, shade spot borders, and mid-to-outer meadow
         const angle = rng() * Math.PI * 2;
-        const radius = 8 + Math.pow(rng(), 0.72) * 66;
+        const radius = 5 + Math.pow(rng(), 0.72) * 62;
         const x = Math.cos(angle) * radius + (rng() - 0.5) * 3;
         const z = Math.sin(angle) * radius + (rng() - 0.5) * 3;
-        const h = 0.42 + rng() * 0.36;
-        const w = 0.85 + rng() * 0.45;
+        const h = 0.72 + rng() * 0.55;
+        const w = 1.25 + rng() * 0.6;
         setTerrainAlignedMatrix(x, z, rng() * Math.PI * 2, w, h, w, 0.25, -0.01);
         stalkRef.current.setMatrixAt(i, matrix);
-        color.set('#ffffff').multiplyScalar(0.88 + rng() * 0.2);
+        color.set('#ffffff').multiplyScalar(0.9 + rng() * 0.18);
         stalkRef.current.setColorAt(i, color);
       }
       stalkRef.current.instanceMatrix.needsUpdate = true;
@@ -322,7 +345,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     }
 
     // Helper for organic wildflower clusters
-    const generateFlowerClusters = (clusterCount: number, totalFlowers: number, minR = 3.5, maxR = 54) => {
+    const generateFlowerClusters = (clusterCount: number, totalFlowers: number, minR = 3.5, maxR = 48) => {
       const centers: [number, number][] = [];
       for (let c = 0; c < clusterCount; c++) {
         const ang = rng() * Math.PI * 2;
@@ -333,11 +356,11 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       for (let i = 0; i < totalFlowers; i++) {
         const [cx, cz] = centers[i % clusterCount];
         const scatterAng = rng() * Math.PI * 2;
-        const scatterR = Math.pow(rng(), 0.65) * 4.5;
+        const scatterR = Math.pow(rng(), 0.65) * 4.8;
         pts.push({
           x: cx + Math.cos(scatterAng) * scatterR,
           z: cz + Math.sin(scatterAng) * scatterR,
-          scale: 0.75 + rng() * 0.65,
+          scale: 1.25 + rng() * 0.85,
           yaw: rng() * Math.PI * 2,
         });
       }
@@ -345,7 +368,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     };
 
     // 3. Oxeye Daisies
-    const daisies = generateFlowerClusters(32, DAISY_COUNT, 3.5, 54);
+    const daisies = generateFlowerClusters(24, DAISY_COUNT, 3.5, 48);
     if (daisyFoliageRef.current && daisyPetalRef.current && daisyCenterRef.current) {
       daisies.forEach((f, i) => {
         setTerrainAlignedMatrix(f.x, f.z, f.yaw, f.scale, f.scale, f.scale, 0.35, -0.01);
@@ -364,7 +387,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     }
 
     // 4. Golden Buttercups
-    const buttercups = generateFlowerClusters(28, BUTTERCUP_COUNT, 3.5, 52);
+    const buttercups = generateFlowerClusters(22, BUTTERCUP_COUNT, 3.5, 46);
     if (buttercupFoliageRef.current && buttercupBlossomRef.current) {
       buttercups.forEach((f, i) => {
         setTerrainAlignedMatrix(f.x, f.z, f.yaw, f.scale, f.scale, f.scale, 0.35, -0.01);
@@ -376,7 +399,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     }
 
     // 5. Wild Red/Violet Clover
-    const clovers = generateFlowerClusters(26, CLOVER_COUNT, 3.5, 52);
+    const clovers = generateFlowerClusters(20, CLOVER_COUNT, 3.5, 46);
     if (cloverFoliageRef.current && cloverHeadRef.current) {
       const cloverTints = ['#f472b6', '#e879f9', '#d946ef', '#fb7185'];
       clovers.forEach((f, i) => {
@@ -396,9 +419,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     // 6. Natural Pebbles & Stones seated on hill contours
     if (pebbleRef.current) {
       for (let i = 0; i < PEBBLE_COUNT; i++) {
-        const x = (rng() - 0.5) * 88;
-        const z = (rng() - 0.5) * 88;
-        const s = 0.028 + rng() * 0.075;
+        const x = (rng() - 0.5) * 84;
+        const z = (rng() - 0.5) * 84;
+        const s = 0.045 + rng() * 0.12;
         setTerrainAlignedMatrix(x, z, rng() * Math.PI * 2, s * (0.9 + rng() * 0.4), s * 0.65, s * (0.9 + rng() * 0.4), 0.85, s * 0.12);
         pebbleRef.current.setMatrixAt(i, matrix);
         const shade = 0.72 + rng() * 0.32;
@@ -412,10 +435,10 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     if (leafRef.current) {
       const leafColors = ['#92400e', '#78350f', '#654321', '#4d7c0f', '#a16207'];
       for (let i = 0; i < LEAF_COUNT; i++) {
-        const x = (rng() - 0.5) * 84;
-        const z = (rng() - 0.5) * 84;
-        const s = 0.08 + rng() * 0.11;
-        setTerrainAlignedMatrix(x, z, rng() * Math.PI * 2, s, 0.012, s * 0.55, 0.95, 0.015);
+        const x = (rng() - 0.5) * 80;
+        const z = (rng() - 0.5) * 80;
+        const s = 0.1 + rng() * 0.14;
+        setTerrainAlignedMatrix(x, z, rng() * Math.PI * 2, s, 0.014, s * 0.55, 0.95, 0.015);
         leafRef.current.setMatrixAt(i, matrix);
         leafRef.current.setColorAt(
           i,
@@ -439,29 +462,19 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
         <>
           <Sky
             distance={450000}
-            sunPosition={[18, 13, 10]}
-            turbidity={4.2}
-            rayleigh={1.1}
-            mieCoefficient={0.005}
-            mieDirectionalG={0.82}
+            sunPosition={[32, 22, 18]}
+            turbidity={2.2}
+            rayleigh={1.65}
+            mieCoefficient={0.0035}
+            mieDirectionalG={0.8}
           />
-          <fog attach="fog" args={['#dbeafe', 88, 210]} />
+          <fog attach="fog" args={['#d4eafc', 75, 220]} />
         </>
       )}
 
       <group visible={!paused}>
       {/* Rolling Meadow Hills Terrain */}
-      <mesh geometry={assets.terrainGeo} receiveShadow>
-        <meshStandardMaterial
-          map={assets.textures.groundColor}
-          bumpMap={IS_MOBILE_DEVICE ? undefined : assets.textures.groundBump}
-          bumpScale={0.08}
-          vertexColors
-          roughness={0.94}
-          metalness={0.01}
-          envMapIntensity={0}
-        />
-      </mesh>
+      <mesh geometry={assets.terrainGeo} material={assets.terrainMat} receiveShadow />
 
       {/* Real Tapered Curved Grass Blades */}
       <instancedMesh
