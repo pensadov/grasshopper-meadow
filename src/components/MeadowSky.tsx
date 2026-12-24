@@ -1,0 +1,377 @@
+import React, { useMemo, useRef, useEffect } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mulberry32 } from './meadowRealisticAssets';
+import { IS_MOBILE_DEVICE } from '../utils/device';
+
+interface MeadowSkyProps {
+  paused?: boolean;
+  sunDirection?: [number, number, number];
+}
+
+const CLOUD_COUNT = IS_MOBILE_DEVICE ? 20 : 38;
+const CLOUD_WRAP_SPAN = 860;
+const CLOUD_HALF_SPAN = CLOUD_WRAP_SPAN * 0.5;
+
+/**
+ * Builds a single natural multi-puff cumulus cloud cluster with sunlit cream tops
+ * and cool sky-blue shaded undersides baked into vertex colors.
+ */
+function createCumulusClusterGeometry(seed: number): THREE.BufferGeometry {
+  const rng = mulberry32(seed);
+  const parts: THREE.BufferGeometry[] = [];
+
+  const puffCount = 7 + Math.floor(rng() * 4);
+  const topCol = new THREE.Color('#ffffff');
+  const midCol = new THREE.Color('#f4f8fd');
+  const underCol = new THREE.Color('#bfd6ee');
+  const tmpCol = new THREE.Color();
+
+  for (let i = 0; i < puffCount; i++) {
+    const isCore = i < 2;
+    const radius = isCore ? 4.6 + rng() * 2.0 : 2.6 + rng() * 2.8;
+    const puff = new THREE.IcosahedronGeometry(radius, 2);
+
+    const spreadX = isCore ? (rng() - 0.5) * 4.5 : (rng() - 0.5) * 14.5;
+    const spreadZ = isCore ? (rng() - 0.5) * 3.5 : (rng() - 0.5) * 9.5;
+    const puffY = isCore ? 1.2 + rng() * 1.4 : -0.4 + rng() * 2.4;
+
+    const scaleX = 1.15 + rng() * 0.45;
+    const scaleY = 0.58 + rng() * 0.28;
+    const scaleZ = 0.95 + rng() * 0.4;
+
+    const pos = puff.attributes.position;
+    for (let v = 0; v < pos.count; v++) {
+      let vx = pos.getX(v) * scaleX;
+      let vy = pos.getY(v) * scaleY;
+      let vz = pos.getZ(v) * scaleZ;
+
+      // Slightly flatten cloud bottoms for realistic cumulus condensation bases
+      if (vy < 0) vy *= 0.62;
+
+      // Subtle billowing surface undulation
+      const bump =
+        1 +
+        0.09 * Math.sin(vx * 0.55 + seed) * Math.cos(vz * 0.55 - i) +
+        0.06 * Math.sin((vx + vy + vz) * 0.85 + i * 1.7);
+      vx *= bump;
+      vy *= bump;
+      vz *= bump;
+
+      pos.setXYZ(v, vx + spreadX, vy + puffY, vz + spreadZ);
+    }
+
+    puff.computeVertexNormals();
+    parts.push(puff);
+  }
+
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  merged.computeVertexNormals();
+
+  // Compute global vertical gradient & sunward highlight across the whole cloud cluster
+  const mPos = merged.attributes.position;
+  const mNorm = merged.attributes.normal;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < mPos.count; i++) {
+    const y = mPos.getY(i);
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const spanY = Math.max(0.01, maxY - minY);
+  const sunDir = new THREE.Vector3(32, 22, 18).normalize();
+  const cols = new Float32Array(mPos.count * 3);
+
+  for (let i = 0; i < mPos.count; i++) {
+    const h = THREE.MathUtils.clamp((mPos.getY(i) - minY) / spanY, 0, 1);
+    const nx = mNorm.getX(i);
+    const ny = mNorm.getY(i);
+    const nz = mNorm.getZ(i);
+    const sunDot = THREE.MathUtils.clamp(nx * sunDir.x + ny * sunDir.y + nz * sunDir.z, -1, 1);
+    const lit = THREE.MathUtils.clamp(h * 0.72 + (sunDot * 0.5 + 0.5) * 0.38, 0, 1);
+
+    if (lit < 0.45) {
+      tmpCol.lerpColors(underCol, midCol, lit / 0.45);
+    } else {
+      tmpCol.lerpColors(midCol, topCol, (lit - 0.45) / 0.55);
+    }
+    cols[i * 3] = tmpCol.r;
+    cols[i * 3 + 1] = tmpCol.g;
+    cols[i * 3 + 2] = tmpCol.b;
+  }
+
+  merged.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  return merged;
+}
+
+const SKY_VERTEX_SHADER = /* glsl */ `
+  varying vec3 vLocalDir;
+  void main() {
+    vLocalDir = normalize(position);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SKY_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uSunDir;
+  uniform float uTime;
+  varying vec3 vLocalDir;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  float noise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 4; i++) {
+      v += a * noise2(p);
+      p = rot * p * 2.03 + vec2(13.7, 7.1);
+      a *= 0.5;
+    }
+    return v;
+  }
+
+  void main() {
+    vec3 dir = normalize(vLocalDir);
+    float elev = clamp(dir.y, 0.0, 1.0);
+
+    // Rich afternoon sky gradient: cerulean zenith -> bright azure -> soft sunlit horizon
+    vec3 zenithCol = vec3(0.16, 0.45, 0.83);
+    vec3 midSkyCol = vec3(0.39, 0.69, 0.95);
+    vec3 horizonCol = vec3(0.81, 0.91, 0.99);
+    vec3 belowHorizonCol = vec3(0.75, 0.87, 0.95);
+
+    vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.28, elev));
+    sky = mix(sky, zenithCol, smoothstep(0.24, 0.85, elev));
+    if (dir.y < 0.0) {
+      sky = mix(horizonCol, belowHorizonCol, smoothstep(0.0, -0.18, dir.y));
+    }
+
+    // Warm golden atmospheric glow around the sun + crisp solar disc
+    vec3 sunDir = normalize(uSunDir);
+    float sunDot = max(dot(dir, sunDir), 0.0);
+    float warmHaze = pow(sunDot, 5.0) * (1.0 - smoothstep(0.08, 0.68, elev));
+    sky += vec3(0.20, 0.14, 0.06) * warmHaze;
+    float sunHalo = pow(sunDot, 64.0) * 0.48;
+    float sunDisc = smoothstep(0.9985, 0.9996, sunDot) * 1.1;
+    sky += vec3(1.0, 0.96, 0.86) * (sunHalo + sunDisc);
+
+    // Soft high-altitude wispy clouds & distant cumulus deck projected onto upper sky plane
+    if (dir.y > 0.01) {
+      vec2 skyUV = dir.xz / (dir.y + 0.14);
+      vec2 windShift = vec2(uTime * 0.008, uTime * 0.003);
+
+      float bigDeck = fbm(skyUV * 0.48 + windShift);
+      float wispy = fbm(skyUV * 1.25 + windShift * 1.45 + vec2(4.2, -2.6));
+      float cloudMask = smoothstep(0.41, 0.72, bigDeck * 0.70 + wispy * 0.38);
+
+      // Fade clouds gently right at the horizon so they blend seamlessly into atmospheric haze
+      float horizonFade = smoothstep(0.012, 0.11, dir.y);
+      cloudMask *= horizonFade * 0.9;
+
+      vec3 cloudLit = mix(vec3(0.95, 0.98, 1.0), vec3(1.0, 0.99, 0.96), 0.45 + 0.55 * sunDot);
+      vec3 cloudShadow = vec3(0.73, 0.84, 0.95);
+      vec3 cloudCol = mix(cloudShadow, cloudLit, smoothstep(0.28, 0.75, wispy + sunDot * 0.25));
+      sky = mix(sky, cloudCol, cloudMask);
+    }
+
+    gl_FragColor = vec4(sky, 1.0);
+  }
+`;
+
+export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
+  ({ paused = false, sunDirection = [32, 22, 18] }) => {
+    const { camera } = useThree();
+    const skyDomeRef = useRef<THREE.Mesh>(null);
+    const cloudVariantRefs = useRef<(THREE.InstancedMesh | null)[]>([null, null, null]);
+
+    const skyResources = useMemo(() => {
+      const domeGeo = new THREE.SphereGeometry(620, 32, 20);
+      const uniforms = {
+        uSunDir: { value: new THREE.Vector3(sunDirection[0], sunDirection[1], sunDirection[2]).normalize() },
+        uTime: { value: 0 },
+      };
+      const domeMat = new THREE.ShaderMaterial({
+        uniforms,
+        vertexShader: SKY_VERTEX_SHADER,
+        fragmentShader: SKY_FRAGMENT_SHADER,
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+      });
+
+      const cloudGeos = [
+        createCumulusClusterGeometry(701),
+        createCumulusClusterGeometry(919),
+        createCumulusClusterGeometry(1217),
+      ];
+
+      const cloudMat = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.94,
+        depthWrite: true,
+        fog: false,
+      });
+
+      return { domeGeo, domeMat, uniforms, cloudGeos, cloudMat };
+    }, []);
+
+    // Keep sun direction synced if prop changes
+    useEffect(() => {
+      skyResources.uniforms.uSunDir.value
+        .set(sunDirection[0], sunDirection[1], sunDirection[2])
+        .normalize();
+    }, [skyResources, sunDirection]);
+
+    // Dispose GPU resources on unmount
+    useEffect(() => {
+      return () => {
+        skyResources.domeGeo.dispose();
+        skyResources.domeMat.dispose();
+        skyResources.cloudGeos.forEach((g) => g.dispose());
+        skyResources.cloudMat.dispose();
+      };
+    }, [skyResources]);
+
+    // Deterministic drifting cumulus cloud layout split across 3 geometry variants
+    const cloudInstances = useMemo(() => {
+      const rng = mulberry32(88421);
+      const buckets: {
+        x: number;
+        y: number;
+        z: number;
+        rotY: number;
+        sx: number;
+        sy: number;
+        sz: number;
+        speed: number;
+      }[][] = [[], [], []];
+
+      for (let i = 0; i < CLOUD_COUNT; i++) {
+        const variant = i % 3;
+        const angle = (i / CLOUD_COUNT) * Math.PI * 2 + (rng() - 0.5) * 0.42;
+        const dist = 110 + Math.sqrt((i + 0.45) / CLOUD_COUNT) * (CLOUD_HALF_SPAN - 135);
+        const x = Math.cos(angle) * dist;
+        const z = Math.sin(angle) * dist;
+        const y = 36 + rng() * 38;
+        const baseScale = 1.9 + rng() * 1.9;
+        buckets[variant].push({
+          x,
+          y,
+          z,
+          rotY: rng() * Math.PI * 2,
+          sx: baseScale * (1.1 + rng() * 0.45),
+          sy: baseScale * (0.68 + rng() * 0.28),
+          sz: baseScale * (0.95 + rng() * 0.4),
+          speed: 0.9 + rng() * 0.85,
+        });
+      }
+      return buckets;
+    }, []);
+
+    const scratch = useMemo(
+      () => ({
+        matrix: new THREE.Matrix4(),
+        pos: new THREE.Vector3(),
+        quat: new THREE.Quaternion(),
+        euler: new THREE.Euler(),
+        scl: new THREE.Vector3(),
+      }),
+      []
+    );
+
+    useFrame((state, delta) => {
+      if (paused) return;
+      const dt = Math.min(delta, 0.1);
+      skyResources.uniforms.uTime.value = state.clock.getElapsedTime();
+
+      // Keep sky dome centered on camera so you can walk endlessly without nearing the dome wall
+      if (skyDomeRef.current) {
+        skyDomeRef.current.position.copy(camera.position);
+      }
+
+      const cx = camera.position.x;
+      const cz = camera.position.z;
+      const { matrix, pos, quat, euler, scl } = scratch;
+
+      for (let v = 0; v < 3; v++) {
+        const mesh = cloudVariantRefs.current[v];
+        if (!mesh) continue;
+        const list = cloudInstances[v];
+        for (let i = 0; i < list.length; i++) {
+          const c = list[i];
+          c.x += c.speed * dt;
+          c.z += c.speed * 0.25 * dt;
+
+          // Wrap clouds smoothly around camera position
+          let dx = c.x - cx;
+          if (dx > CLOUD_HALF_SPAN) c.x -= CLOUD_WRAP_SPAN;
+          else if (dx < -CLOUD_HALF_SPAN) c.x += CLOUD_WRAP_SPAN;
+
+          let dz = c.z - cz;
+          if (dz > CLOUD_HALF_SPAN) c.z -= CLOUD_WRAP_SPAN;
+          else if (dz < -CLOUD_HALF_SPAN) c.z += CLOUD_WRAP_SPAN;
+
+          dx = c.x - cx;
+          dz = c.z - cz;
+          const dist = Math.hypot(dx, dz);
+          // Smoothly scale clouds down near the outer rim so wrapping is completely invisible
+          const edgeFade = 1 - THREE.MathUtils.smoothstep(dist, CLOUD_HALF_SPAN * 0.72, CLOUD_HALF_SPAN * 0.98);
+
+          pos.set(c.x, c.y, c.z);
+          euler.set(0, c.rotY, 0);
+          quat.setFromEuler(euler);
+          scl.set(c.sx * edgeFade, c.sy * edgeFade, c.sz * edgeFade);
+          matrix.compose(pos, quat, scl);
+          mesh.setMatrixAt(i, matrix);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+    });
+
+    if (paused) return null;
+
+    return (
+      <group>
+        {/* Atmospheric Sky Dome with Sun Glow & Wispy Cloud Deck */}
+        <mesh
+          ref={skyDomeRef}
+          geometry={skyResources.domeGeo}
+          material={skyResources.domeMat}
+          renderOrder={-10}
+          frustumCulled={false}
+        />
+
+        {/* 3D Drifting Fluffy Cumulus Cloud Clusters */}
+        {cloudInstances.map((bucket, idx) => (
+          <instancedMesh
+            key={idx}
+            ref={(el) => {
+              cloudVariantRefs.current[idx] = el;
+            }}
+            args={[skyResources.cloudGeos[idx], skyResources.cloudMat, bucket.length]}
+            frustumCulled={false}
+          />
+        ))}
+      </group>
+    );
+  }
+);

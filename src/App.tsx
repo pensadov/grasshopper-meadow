@@ -143,7 +143,7 @@ const CameraRig = ({
     if (resetViewRef.current) {
       const groundY = getTerrainHeight(0, 0, envMode);
       _desiredTarget.set(0, groundY + 0.25, 0);
-      _desiredCam.set(53, groundY + 40, 53);
+      _desiredCam.set(44, groundY + 15, 44);
       const glide = 1 - Math.pow(0.001, clampedDelta);
       target.lerp(_desiredTarget, glide);
       camera.position.lerp(_desiredCam, glide);
@@ -392,7 +392,7 @@ export default function App() {
 
   const [bugCount, setBugCount] = useState(IS_MOBILE_DEVICE ? 8 : 25);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
-  const [zoomDistance, setZoomDistance] = useState(85);
+  const [zoomDistance, setZoomDistance] = useState(64);
   const [mode, setMode] = useState<'easy' | 'hard'>(initialMode);
   const [envMode, setEnvMode] = useState<EnvironmentMode>(initialEnv);
   const [controlsCollapsed, setControlsCollapsed] = useState(true);
@@ -408,7 +408,7 @@ export default function App() {
   const [analyzeModel, setAnalyzeModel] = useState<AnalyzeModelId>('lubber');
   const [analyzeVariant, setAnalyzeVariant] = useState(0);
   const analyzeControlsRef = useRef<any>(null);
-  const savedCamPosRef = useRef<[number, number, number]>([53, 40, 53]);
+  const savedCamPosRef = useRef<[number, number, number]>([44, 15, 44]);
   const savedTargetRef = useRef<[number, number, number]>([0, 0.25, 0]);
   const [followMode, setFollowMode] = useState(false);
   const [followedBugId, setFollowedBugId] = useState<number | null>(null);
@@ -800,7 +800,7 @@ export default function App() {
                 positionsRef={positionsRef}
                 envMode={envMode}
               />
-              <PerspectiveCamera makeDefault position={savedCamPosRef.current} fov={50} />
+              <PerspectiveCamera makeDefault position={savedCamPosRef.current} fov={50} far={1400} />
               <OrbitControls 
                 makeDefault
                 target={savedTargetRef.current}
@@ -809,7 +809,7 @@ export default function App() {
                 minDistance={2.2}
                 maxDistance={85}
                 minPolarAngle={0.12}
-                maxPolarAngle={Math.PI / 2 - 0.08}
+                maxPolarAngle={Math.PI / 2 - 0.02}
                 enableZoom={true}
                 enableRotate={true}
                 enablePan={true}

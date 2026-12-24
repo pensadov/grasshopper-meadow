@@ -1,9 +1,9 @@
 import React, { useMemo, useRef, useEffect } from 'react';
-import { Sky } from '@react-three/drei';
 import { useThree, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { getTerrainHeight, getTerrainNormal, WORLD_TERRAIN_SIZE } from './terrainUtils';
 import { IS_MOBILE_DEVICE } from '../utils/device';
+import { MeadowSky } from './MeadowSky';
 import {
   mulberry32,
   createMeadowTextures,
@@ -13,6 +13,9 @@ import {
   createFlowerGeometries,
   createSculptedRockGeometry,
   createFernClusterGeometry,
+  createBroadleafTreeGeometries,
+  createConiferTreeGeometries,
+  generateMeadowTrees,
   applyMeadowWind,
   applyAntiTileTerrain,
 } from './meadowRealisticAssets';
@@ -30,6 +33,7 @@ const BUTTERCUP_COUNT = IS_MOBILE_DEVICE ? 75 : 150;
 const CLOVER_COUNT = IS_MOBILE_DEVICE ? 65 : 135;
 const PEBBLE_COUNT = IS_MOBILE_DEVICE ? 55 : 100;
 const LEAF_COUNT = IS_MOBILE_DEVICE ? 35 : 70;
+const TREE_COUNT = IS_MOBILE_DEVICE ? 44 : 96;
 
 // Toroidal streaming patch centered around the player so every hill and valley stays lush
 const FOLIAGE_PATCH_SIZE = 204;
@@ -88,6 +92,11 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
 
     const pebbleRef = useRef<THREE.InstancedMesh>(null);
     const leafRef = useRef<THREE.InstancedMesh>(null);
+
+    const broadleafTrunkRef = useRef<THREE.InstancedMesh>(null);
+    const broadleafFoliageRef = useRef<THREE.InstancedMesh>(null);
+    const coniferTrunkRef = useRef<THREE.InstancedMesh>(null);
+    const coniferFoliageRef = useRef<THREE.InstancedMesh>(null);
 
     const sunLightRef = useRef<THREE.DirectionalLight>(null);
     const sunTargetObj = useMemo(() => new THREE.Object3D(), []);
@@ -287,6 +296,24 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       });
       attachWind(cloverHeadMat, 0.12, 'clover', detailFadeEnd);
 
+      const broadleafTree = createBroadleafTreeGeometries();
+      const coniferTree = createConiferTreeGeometries();
+
+      const treeTrunkMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.92,
+        metalness: 0.01,
+        envMapIntensity: 0,
+      });
+
+      const treeFoliageMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.82,
+        metalness: 0.01,
+        envMapIntensity: 0,
+      });
+      attachWind(treeFoliageMat, 0.04, 'tree', 0);
+
       return {
         textures,
         terrainGeo,
@@ -297,6 +324,10 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         pebbleGeo,
         fernGeo,
         shadeRockVariants,
+        broadleafTree,
+        coniferTree,
+        treeTrunkMat,
+        treeFoliageMat,
         grassMat,
         stalkMat,
         flowerStemMat,
@@ -314,6 +345,10 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           pebbleGeo.dispose();
           fernGeo.dispose();
           shadeRockVariants.forEach((r) => r.dispose());
+          broadleafTree.dispose();
+          coniferTree.dispose();
+          treeTrunkMat.dispose();
+          treeFoliageMat.dispose();
           grassMat.dispose();
           stalkMat.dispose();
           flowerStemMat.dispose();
@@ -330,6 +365,50 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         assets.dispose();
       };
     }, [assets]);
+
+    const treeGroups = useMemo(() => {
+      const all = generateMeadowTrees(shadeSpots, TREE_COUNT);
+      return {
+        broadleaf: all.filter((t) => t.species === 'broadleaf'),
+        conifer: all.filter((t) => t.species === 'conifer'),
+      };
+    }, [shadeSpots]);
+
+    // Populate instanced broadleaf and conifer tree transforms grounded to the rolling hills
+    useEffect(() => {
+      const matrix = new THREE.Matrix4();
+      const pos = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      const euler = new THREE.Euler();
+      const scl = new THREE.Vector3();
+      const tintColor = new THREE.Color();
+
+      const populateSpecies = (
+        list: typeof treeGroups.broadleaf,
+        trunkMesh: THREE.InstancedMesh | null,
+        foliageMesh: THREE.InstancedMesh | null
+      ) => {
+        if (!trunkMesh || !foliageMesh) return;
+        for (let i = 0; i < list.length; i++) {
+          const t = list[i];
+          const y = getTerrainHeight(t.x, t.z, 'realistic') - 0.12;
+          pos.set(t.x, y, t.z);
+          euler.set(t.leanX, t.rotY, t.leanZ);
+          quat.setFromEuler(euler);
+          scl.set(t.scale, t.scale * (0.94 + (i % 5) * 0.03), t.scale);
+          matrix.compose(pos, quat, scl);
+          trunkMesh.setMatrixAt(i, matrix);
+          foliageMesh.setMatrixAt(i, matrix);
+          foliageMesh.setColorAt(i, tintColor.set(t.tint));
+        }
+        trunkMesh.instanceMatrix.needsUpdate = true;
+        foliageMesh.instanceMatrix.needsUpdate = true;
+        if (foliageMesh.instanceColor) foliageMesh.instanceColor.needsUpdate = true;
+      };
+
+      populateSpecies(treeGroups.broadleaf, broadleafTrunkRef.current, broadleafFoliageRef.current);
+      populateSpecies(treeGroups.conifer, coniferTrunkRef.current, coniferFoliageRef.current);
+    }, [treeGroups]);
 
     const composeTerrainAlignedMatrix = (
       x: number,
@@ -730,21 +809,52 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       <>
         {!paused && (
           <>
-            <Sky
-              distance={450000}
-              sunPosition={[32, 22, 18]}
-              turbidity={2.2}
-              rayleigh={1.65}
-              mieCoefficient={0.0035}
-              mieDirectionalG={0.8}
-            />
-            <fog attach="fog" args={['#d4eafc', 115, 340]} />
+            <MeadowSky paused={paused} sunDirection={[32, 22, 18]} />
+            <fog attach="fog" args={['#cfe6fb', 145, 420]} />
           </>
         )}
 
         <group visible={!paused}>
           {/* Expansive Rolling Meadow Hills Terrain */}
           <mesh geometry={assets.terrainGeo} material={assets.terrainMat} receiveShadow />
+
+          {/* Procedural Broadleaf Oaks & Evergreen Conifers across the Hills */}
+          {treeGroups.broadleaf.length > 0 && (
+            <>
+              <instancedMesh
+                ref={broadleafTrunkRef}
+                args={[assets.broadleafTree.trunk, assets.treeTrunkMat, treeGroups.broadleaf.length]}
+                castShadow={!IS_MOBILE_DEVICE}
+                receiveShadow
+                frustumCulled={false}
+              />
+              <instancedMesh
+                ref={broadleafFoliageRef}
+                args={[assets.broadleafTree.foliage, assets.treeFoliageMat, treeGroups.broadleaf.length]}
+                castShadow={!IS_MOBILE_DEVICE}
+                receiveShadow
+                frustumCulled={false}
+              />
+            </>
+          )}
+          {treeGroups.conifer.length > 0 && (
+            <>
+              <instancedMesh
+                ref={coniferTrunkRef}
+                args={[assets.coniferTree.trunk, assets.treeTrunkMat, treeGroups.conifer.length]}
+                castShadow={!IS_MOBILE_DEVICE}
+                receiveShadow
+                frustumCulled={false}
+              />
+              <instancedMesh
+                ref={coniferFoliageRef}
+                args={[assets.coniferTree.foliage, assets.treeFoliageMat, treeGroups.conifer.length]}
+                castShadow={!IS_MOBILE_DEVICE}
+                receiveShadow
+                frustumCulled={false}
+              />
+            </>
+          )}
 
           {/* Real Tapered Curved 5-Blade Grass Tufts */}
           <instancedMesh
