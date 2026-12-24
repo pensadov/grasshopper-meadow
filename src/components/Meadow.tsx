@@ -3,6 +3,7 @@ import { Sky } from '@react-three/drei';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { createMeadowEnvTexture } from './meadowRealisticAssets';
+import { IS_MOBILE_DEVICE } from '../utils/device';
 
 interface MeadowProps {
   shadeSpots?: { pos: number[], radius: number, type: string }[];
@@ -10,10 +11,10 @@ interface MeadowProps {
 }
 
 export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paused = false }) => {
-  const grassCount = 8000;
-  const flowerCount = 140;
-  const pebbleCount = 180;
-  const leafCount = 90;
+  const grassCount = IS_MOBILE_DEVICE ? 900 : 8000;
+  const flowerCount = IS_MOBILE_DEVICE ? 50 : 140;
+  const pebbleCount = IS_MOBILE_DEVICE ? 60 : 180;
+  const leafCount = IS_MOBILE_DEVICE ? 30 : 90;
 
   const grassRef = useRef<THREE.InstancedMesh>(null);
   const flowerRef = useRef<THREE.InstancedMesh>(null);
@@ -124,7 +125,7 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
   const { scene } = useThree();
 
   useEffect(() => {
-    if (paused) return;
+    if (paused || IS_MOBILE_DEVICE) return;
     const envTex = createMeadowEnvTexture();
     const prevEnv = scene.environment;
     const prevIntensity = scene.environmentIntensity;
@@ -200,7 +201,7 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
             position={[20, 22, 10]} 
             color="#fffbeb"
             intensity={1.35} 
-            castShadow 
+            castShadow={!IS_MOBILE_DEVICE} 
             shadow-mapSize={[1024, 1024]}
             shadow-bias={-0.0004}
             shadow-normalBias={0.02}

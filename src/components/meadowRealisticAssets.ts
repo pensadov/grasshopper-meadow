@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { createTextureFromCanvas } from '../utils/device';
 
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -13,10 +14,10 @@ export function mulberry32(seed: number): () => number {
 }
 
 export interface MeadowTextures {
-  groundColor: THREE.CanvasTexture;
-  groundBump: THREE.CanvasTexture;
-  rockColor: THREE.CanvasTexture;
-  rockBump: THREE.CanvasTexture;
+  groundColor: THREE.Texture;
+  groundBump: THREE.Texture;
+  rockColor: THREE.Texture;
+  rockBump: THREE.Texture;
   dispose: () => void;
 }
 
@@ -109,17 +110,20 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
     gbCtx.fillRect(x, y, 2, 2);
   }
 
-  const groundColor = new THREE.CanvasTexture(gColorCanvas);
-  groundColor.colorSpace = THREE.SRGBColorSpace;
-  groundColor.wrapS = groundColor.wrapT = THREE.RepeatWrapping;
-  groundColor.repeat.set(16, 16);
-  groundColor.anisotropy = lowMem ? 1 : 4;
-
-  const groundBump = new THREE.CanvasTexture(gBumpCanvas);
-  groundBump.colorSpace = THREE.NoColorSpace;
-  groundBump.wrapS = groundBump.wrapT = THREE.RepeatWrapping;
-  groundBump.repeat.set(16, 16);
-  groundBump.anisotropy = lowMem ? 1 : 4;
+  const groundColor = createTextureFromCanvas(
+    gColorCanvas,
+    THREE.SRGBColorSpace,
+    lowMem ? 1 : 4,
+    16,
+    16
+  );
+  const groundBump = createTextureFromCanvas(
+    gBumpCanvas,
+    THREE.NoColorSpace,
+    lowMem ? 1 : 4,
+    16,
+    16
+  );
 
   // 2. Mossy Limestone / Granite Rock Texture
   const rSize = lowMem ? 128 : 256;
@@ -169,15 +173,8 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
     rCtx.fillRect(x, y, 1.5, 1.5);
   }
 
-  const rockColor = new THREE.CanvasTexture(rColorCanvas);
-  rockColor.colorSpace = THREE.SRGBColorSpace;
-  rockColor.wrapS = rockColor.wrapT = THREE.RepeatWrapping;
-  rockColor.repeat.set(2, 2);
-
-  const rockBump = new THREE.CanvasTexture(rBumpCanvas);
-  rockBump.colorSpace = THREE.NoColorSpace;
-  rockBump.wrapS = rockBump.wrapT = THREE.RepeatWrapping;
-  rockBump.repeat.set(2, 2);
+  const rockColor = createTextureFromCanvas(rColorCanvas, THREE.SRGBColorSpace, 1, 2, 2);
+  const rockBump = createTextureFromCanvas(rBumpCanvas, THREE.NoColorSpace, 1, 2, 2);
 
   return {
     groundColor,
