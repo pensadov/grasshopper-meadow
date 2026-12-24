@@ -223,7 +223,7 @@ export const GrasshopperExtraHard: React.FC<GrasshopperModelProps> = React.memo(
 
   const morphIdx =
     IS_MOBILE_DEVICE && !isCloseup
-      ? 0
+      ? ((variant % 2) + 2) % 2
       : ((variant % MORPH_PALETTES.length) + MORPH_PALETTES.length) % MORPH_PALETTES.length;
   const pal = MORPH_PALETTES[morphIdx];
 

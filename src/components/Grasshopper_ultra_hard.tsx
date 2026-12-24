@@ -228,7 +228,7 @@ export const GrasshopperUltraHard: React.FC<GrasshopperModelProps> = React.memo(
     [gl]
   );
 
-  const effectiveVariant = IS_MOBILE_DEVICE && !isCloseup ? 0 : variant;
+  const effectiveVariant = IS_MOBILE_DEVICE && !isCloseup ? ((variant % 2) + 2) % 2 : variant;
   const geos = useMemo(() => getUltraHardGeometries(detail), [detail]);
   const tex = useMemo(
     () => getUltraHardTextures(effectiveVariant, maxAnisotropy, isCloseup),

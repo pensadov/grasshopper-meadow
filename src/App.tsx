@@ -624,7 +624,7 @@ export default function App() {
       {
         canvas,
         alpha: false,
-        antialias: !IS_MOBILE_DEVICE,
+        antialias: true,
         powerPreference: IS_MOBILE_DEVICE ? 'default' : 'high-performance',
         failIfMajorPerformanceCaveat: false,
       },
@@ -733,7 +733,7 @@ export default function App() {
       <Canvas
         key={canvasKey}
         shadows={IS_MOBILE_DEVICE ? false : { type: THREE.PCFShadowMap }}
-        dpr={IS_MOBILE_DEVICE ? 1 : [1, 1.5]}
+        dpr={[1, 1.5]}
         gl={createRenderer}
       >
         <color attach="background" args={[analyzeMode ? '#e9eee4' : '#dbeafe']} />

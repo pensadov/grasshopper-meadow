@@ -11,10 +11,10 @@ interface MeadowProps {
 }
 
 export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paused = false }) => {
-  const grassCount = IS_MOBILE_DEVICE ? 900 : 8000;
-  const flowerCount = IS_MOBILE_DEVICE ? 50 : 140;
-  const pebbleCount = IS_MOBILE_DEVICE ? 60 : 180;
-  const leafCount = IS_MOBILE_DEVICE ? 30 : 90;
+  const grassCount = IS_MOBILE_DEVICE ? 2600 : 8000;
+  const flowerCount = IS_MOBILE_DEVICE ? 90 : 140;
+  const pebbleCount = IS_MOBILE_DEVICE ? 100 : 180;
+  const leafCount = IS_MOBILE_DEVICE ? 55 : 90;
 
   const grassRef = useRef<THREE.InstancedMesh>(null);
   const flowerRef = useRef<THREE.InstancedMesh>(null);
