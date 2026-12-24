@@ -1,16 +1,31 @@
 import React, { useMemo, useRef, useEffect } from 'react';
 import { Sky } from '@react-three/drei';
-import { useThree } from '@react-three/fiber';
+import { useThree, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { createMeadowEnvTexture } from './meadowRealisticAssets';
+import { WORLD_TERRAIN_SIZE } from './terrainUtils';
 import { IS_MOBILE_DEVICE } from '../utils/device';
 
 interface MeadowProps {
   shadeSpots?: { pos: number[], radius: number, type: string }[];
   paused?: boolean;
+  playerFocusRef?: React.MutableRefObject<THREE.Vector3>;
 }
 
-export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paused = false }) => {
+const BASIC_GRASS_PATCH = 110;
+const BASIC_DETAIL_PATCH = 96;
+
+function wrapBasicCoord(value: number, center: number, patchSize: number, halfPatch: number): number {
+  let d = value - center;
+  if (d > halfPatch) {
+    d -= Math.ceil((d - halfPatch) / patchSize) * patchSize;
+  } else if (d < -halfPatch) {
+    d += Math.ceil((-halfPatch - d) / patchSize) * patchSize;
+  }
+  return center + d;
+}
+
+export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paused = false, playerFocusRef }) => {
   const grassCount = IS_MOBILE_DEVICE ? 2600 : 8000;
   const flowerCount = IS_MOBILE_DEVICE ? 90 : 140;
   const pebbleCount = IS_MOBILE_DEVICE ? 100 : 180;
@@ -20,6 +35,21 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
   const flowerRef = useRef<THREE.InstancedMesh>(null);
   const pebbleRef = useRef<THREE.InstancedMesh>(null);
   const leafRef = useRef<THREE.InstancedMesh>(null);
+  const sunLightRef = useRef<THREE.DirectionalLight>(null);
+  const sunTargetObj = useMemo(() => new THREE.Object3D(), []);
+  const lastStreamCenterRef = useRef({ x: 0, z: 0 });
+  const lastLightCenterRef = useRef({ x: 0, z: 0 });
+
+  const scratch = useMemo(
+    () => ({
+      matrix: new THREE.Matrix4(),
+      pos: new THREE.Vector3(),
+      quat: new THREE.Quaternion(),
+      euler: new THREE.Euler(),
+      scl: new THREE.Vector3(),
+    }),
+    []
+  );
 
   const envData = useMemo(() => {
     const grass = [];
@@ -29,7 +59,7 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
 
     for (let i = 0; i < grassCount; i++) {
       grass.push({
-        pos: [(Math.random() - 0.5) * 90, 0, (Math.random() - 0.5) * 90],
+        pos: [(Math.random() - 0.5) * BASIC_GRASS_PATCH, 0, (Math.random() - 0.5) * BASIC_GRASS_PATCH],
         rot: Math.random() * Math.PI,
         scale: 0.12 + Math.random() * 0.12
       });
@@ -38,7 +68,7 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
     const flowerColors = ['#f87171', '#fbbf24', '#818cf8', '#f472b6', '#ffffff'];
     for (let i = 0; i < flowerCount; i++) {
       flowers.push({
-        pos: [(Math.random() - 0.5) * 80, 0, (Math.random() - 0.5) * 80],
+        pos: [(Math.random() - 0.5) * BASIC_DETAIL_PATCH, 0, (Math.random() - 0.5) * BASIC_DETAIL_PATCH],
         rot: Math.random() * Math.PI * 2,
         color: flowerColors[Math.floor(Math.random() * flowerColors.length)],
         scale: 0.05 + Math.random() * 0.05
@@ -47,7 +77,7 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
 
     for (let i = 0; i < pebbleCount; i++) {
       pebbles.push({
-        pos: [(Math.random() - 0.5) * 84, 0, (Math.random() - 0.5) * 84],
+        pos: [(Math.random() - 0.5) * BASIC_DETAIL_PATCH, 0, (Math.random() - 0.5) * BASIC_DETAIL_PATCH],
         rot: [Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI],
         scale: 0.02 + Math.random() * 0.06
       });
@@ -56,7 +86,7 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
     const leafColors = ['#92400e', '#78350f', '#451a03', '#3f6212'];
     for (let i = 0; i < leafCount; i++) {
       leaves.push({
-        pos: [(Math.random() - 0.5) * 80, 0, (Math.random() - 0.5) * 80],
+        pos: [(Math.random() - 0.5) * BASIC_DETAIL_PATCH, 0, (Math.random() - 0.5) * BASIC_DETAIL_PATCH],
         rot: [0.1, Math.random() * Math.PI * 2, 0.1],
         color: leafColors[Math.floor(Math.random() * leafColors.length)],
         scale: 0.1 + Math.random() * 0.1
@@ -64,16 +94,22 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
     }
 
     return { grass, flowers, pebbles, leaves };
-  }, []);
+  }, [grassCount, flowerCount, pebbleCount, leafCount]);
 
   useEffect(() => {
     const matrix = new THREE.Matrix4();
     const color = new THREE.Color();
+    const cx = playerFocusRef?.current.x ?? 0;
+    const cz = playerFocusRef?.current.z ?? 0;
+    lastStreamCenterRef.current.x = cx;
+    lastStreamCenterRef.current.z = cz;
 
     // Grass
     if (grassRef.current) {
       const grassColors = ['#84cc16', '#a3e635', '#65a30d', '#4d7c0f'];
       envData.grass.forEach((g, i) => {
+        g.pos[0] = wrapBasicCoord(g.pos[0], cx, BASIC_GRASS_PATCH, BASIC_GRASS_PATCH * 0.5);
+        g.pos[2] = wrapBasicCoord(g.pos[2], cz, BASIC_GRASS_PATCH, BASIC_GRASS_PATCH * 0.5);
         matrix.makeRotationY(g.rot);
         matrix.setPosition(g.pos[0], g.scale / 2, g.pos[2]);
         matrix.scale(new THREE.Vector3(1, g.scale / 0.1, 1));
@@ -87,6 +123,8 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
     // Flowers
     if (flowerRef.current) {
       envData.flowers.forEach((f, i) => {
+        f.pos[0] = wrapBasicCoord(f.pos[0], cx, BASIC_DETAIL_PATCH, BASIC_DETAIL_PATCH * 0.5);
+        f.pos[2] = wrapBasicCoord(f.pos[2], cz, BASIC_DETAIL_PATCH, BASIC_DETAIL_PATCH * 0.5);
         matrix.makeRotationY(f.rot);
         matrix.setPosition(f.pos[0], f.scale, f.pos[2]);
         matrix.scale(new THREE.Vector3(f.scale, f.scale, f.scale));
@@ -100,6 +138,8 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
     // Pebbles
     if (pebbleRef.current) {
       envData.pebbles.forEach((p, i) => {
+        p.pos[0] = wrapBasicCoord(p.pos[0], cx, BASIC_DETAIL_PATCH, BASIC_DETAIL_PATCH * 0.5);
+        p.pos[2] = wrapBasicCoord(p.pos[2], cz, BASIC_DETAIL_PATCH, BASIC_DETAIL_PATCH * 0.5);
         const euler = new THREE.Euler(p.rot[0], p.rot[1], p.rot[2]);
         const quaternion = new THREE.Quaternion().setFromEuler(euler);
         matrix.compose(new THREE.Vector3(p.pos[0], p.scale * 0.5, p.pos[2]), quaternion, new THREE.Vector3(p.scale, p.scale * 0.6, p.scale));
@@ -111,6 +151,8 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
     // Leaves
     if (leafRef.current) {
       envData.leaves.forEach((l, i) => {
+        l.pos[0] = wrapBasicCoord(l.pos[0], cx, BASIC_DETAIL_PATCH, BASIC_DETAIL_PATCH * 0.5);
+        l.pos[2] = wrapBasicCoord(l.pos[2], cz, BASIC_DETAIL_PATCH, BASIC_DETAIL_PATCH * 0.5);
         const euler = new THREE.Euler(l.rot[0], l.rot[1], l.rot[2]);
         const quaternion = new THREE.Quaternion().setFromEuler(euler);
         matrix.compose(new THREE.Vector3(l.pos[0], 0.01, l.pos[2]), quaternion, new THREE.Vector3(l.scale, 0.01, l.scale * 0.6));
@@ -120,7 +162,120 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
       leafRef.current.instanceMatrix.needsUpdate = true;
       if (leafRef.current.instanceColor) leafRef.current.instanceColor.needsUpdate = true;
     }
-  }, [envData]);
+  }, [envData, playerFocusRef]);
+
+  useFrame(() => {
+    if (paused || !playerFocusRef) return;
+    const fx = playerFocusRef.current.x;
+    const fz = playerFocusRef.current.z;
+
+    // Move sun light shadow frustum along with the player
+    if (sunLightRef.current) {
+      const lx = Math.round(fx / 4) * 4;
+      const lz = Math.round(fz / 4) * 4;
+      if (lx !== lastLightCenterRef.current.x || lz !== lastLightCenterRef.current.z) {
+        lastLightCenterRef.current.x = lx;
+        lastLightCenterRef.current.z = lz;
+        sunTargetObj.position.set(lx, 0, lz);
+        sunTargetObj.updateMatrixWorld();
+        sunLightRef.current.position.set(lx + 20, 22, lz + 10);
+      }
+    }
+
+    const dx = fx - lastStreamCenterRef.current.x;
+    const dz = fz - lastStreamCenterRef.current.z;
+    if (dx * dx + dz * dz < 36) return;
+    lastStreamCenterRef.current.x = fx;
+    lastStreamCenterRef.current.z = fz;
+
+    const { matrix, pos, quat, euler, scl } = scratch;
+    const halfGrass = BASIC_GRASS_PATCH * 0.5;
+    const halfDetail = BASIC_DETAIL_PATCH * 0.5;
+
+    if (grassRef.current) {
+      let dirty = false;
+      for (let i = 0; i < envData.grass.length; i++) {
+        const g = envData.grass[i];
+        const nx = wrapBasicCoord(g.pos[0], fx, BASIC_GRASS_PATCH, halfGrass);
+        const nz = wrapBasicCoord(g.pos[2], fz, BASIC_GRASS_PATCH, halfGrass);
+        if (nx !== g.pos[0] || nz !== g.pos[2]) {
+          g.pos[0] = nx;
+          g.pos[2] = nz;
+          euler.set(0, g.rot, 0);
+          quat.setFromEuler(euler);
+          pos.set(nx, g.scale / 2, nz);
+          scl.set(1, g.scale / 0.1, 1);
+          matrix.compose(pos, quat, scl);
+          grassRef.current.setMatrixAt(i, matrix);
+          dirty = true;
+        }
+      }
+      if (dirty) grassRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (flowerRef.current) {
+      let dirty = false;
+      for (let i = 0; i < envData.flowers.length; i++) {
+        const f = envData.flowers[i];
+        const nx = wrapBasicCoord(f.pos[0], fx, BASIC_DETAIL_PATCH, halfDetail);
+        const nz = wrapBasicCoord(f.pos[2], fz, BASIC_DETAIL_PATCH, halfDetail);
+        if (nx !== f.pos[0] || nz !== f.pos[2]) {
+          f.pos[0] = nx;
+          f.pos[2] = nz;
+          euler.set(0, f.rot, 0);
+          quat.setFromEuler(euler);
+          pos.set(nx, f.scale, nz);
+          scl.set(f.scale, f.scale, f.scale);
+          matrix.compose(pos, quat, scl);
+          flowerRef.current.setMatrixAt(i, matrix);
+          dirty = true;
+        }
+      }
+      if (dirty) flowerRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (pebbleRef.current) {
+      let dirty = false;
+      for (let i = 0; i < envData.pebbles.length; i++) {
+        const p = envData.pebbles[i];
+        const nx = wrapBasicCoord(p.pos[0], fx, BASIC_DETAIL_PATCH, halfDetail);
+        const nz = wrapBasicCoord(p.pos[2], fz, BASIC_DETAIL_PATCH, halfDetail);
+        if (nx !== p.pos[0] || nz !== p.pos[2]) {
+          p.pos[0] = nx;
+          p.pos[2] = nz;
+          euler.set(p.rot[0], p.rot[1], p.rot[2]);
+          quat.setFromEuler(euler);
+          pos.set(nx, p.scale * 0.5, nz);
+          scl.set(p.scale, p.scale * 0.6, p.scale);
+          matrix.compose(pos, quat, scl);
+          pebbleRef.current.setMatrixAt(i, matrix);
+          dirty = true;
+        }
+      }
+      if (dirty) pebbleRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (leafRef.current) {
+      let dirty = false;
+      for (let i = 0; i < envData.leaves.length; i++) {
+        const l = envData.leaves[i];
+        const nx = wrapBasicCoord(l.pos[0], fx, BASIC_DETAIL_PATCH, halfDetail);
+        const nz = wrapBasicCoord(l.pos[2], fz, BASIC_DETAIL_PATCH, halfDetail);
+        if (nx !== l.pos[0] || nz !== l.pos[2]) {
+          l.pos[0] = nx;
+          l.pos[2] = nz;
+          euler.set(l.rot[0], l.rot[1], l.rot[2]);
+          quat.setFromEuler(euler);
+          pos.set(nx, 0.01, nz);
+          scl.set(l.scale, 0.01, l.scale * 0.6);
+          matrix.compose(pos, quat, scl);
+          leafRef.current.setMatrixAt(i, matrix);
+          dirty = true;
+        }
+      }
+      if (dirty) leafRef.current.instanceMatrix.needsUpdate = true;
+    }
+  });
 
   const { scene } = useThree();
 
@@ -146,30 +301,30 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
       <group visible={!paused}>
       {/* Ground */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-        <planeGeometry args={[200, 200]} />
+        <planeGeometry args={[WORLD_TERRAIN_SIZE, WORLD_TERRAIN_SIZE]} />
         <meshStandardMaterial color="#a3e635" roughness={0.92} />
       </mesh>
 
       {/* Grass blades */}
-      <instancedMesh ref={grassRef} args={[undefined, undefined, grassCount]} receiveShadow>
+      <instancedMesh ref={grassRef} args={[undefined, undefined, grassCount]} receiveShadow frustumCulled={false}>
         <boxGeometry args={[0.06, 0.1, 0.025]} />
         <meshStandardMaterial roughness={0.85} />
       </instancedMesh>
 
       {/* Flowers */}
-      <instancedMesh ref={flowerRef} args={[undefined, undefined, flowerCount]} receiveShadow>
+      <instancedMesh ref={flowerRef} args={[undefined, undefined, flowerCount]} receiveShadow frustumCulled={false}>
         <sphereGeometry args={[0.1, 8, 8]} />
         <meshStandardMaterial />
       </instancedMesh>
 
       {/* Pebbles */}
-      <instancedMesh ref={pebbleRef} args={[undefined, undefined, pebbleCount]} castShadow receiveShadow>
+      <instancedMesh ref={pebbleRef} args={[undefined, undefined, pebbleCount]} castShadow receiveShadow frustumCulled={false}>
         <dodecahedronGeometry args={[1, 0]} />
         <meshStandardMaterial color="#a1a1aa" roughness={0.9} />
       </instancedMesh>
 
       {/* Fallen Leaves */}
-      <instancedMesh ref={leafRef} args={[undefined, undefined, leafCount]} castShadow receiveShadow>
+      <instancedMesh ref={leafRef} args={[undefined, undefined, leafCount]} castShadow receiveShadow frustumCulled={false}>
         <capsuleGeometry args={[0.5, 0.1, 4, 8]} />
         <meshStandardMaterial side={THREE.DoubleSide} />
       </instancedMesh>
@@ -196,8 +351,11 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
       {/* Sky/Ground Fill + Warm Sunlight */}
       {!paused && (
         <>
+          <primitive object={sunTargetObj} />
           <hemisphereLight args={['#bae6fd', '#4d7c0f', 0.6]} />
           <directionalLight 
+            ref={sunLightRef}
+            target={sunTargetObj}
             position={[20, 22, 10]} 
             color="#fffbeb"
             intensity={1.35} 
@@ -206,12 +364,12 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
             shadow-bias={-0.0004}
             shadow-normalBias={0.02}
             shadow-radius={2}
-            shadow-camera-left={-45}
-            shadow-camera-right={45}
-            shadow-camera-top={45}
-            shadow-camera-bottom={-45}
+            shadow-camera-left={-55}
+            shadow-camera-right={55}
+            shadow-camera-top={55}
+            shadow-camera-bottom={-55}
             shadow-camera-near={0.1}
-            shadow-camera-far={80}
+            shadow-camera-far={95}
           />
         </>
       )}

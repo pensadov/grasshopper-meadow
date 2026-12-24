@@ -656,25 +656,31 @@ export function createFernClusterGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Injects gentle spatial wind sway into a MeshStandardMaterial without losing PBR lighting/shadows.
+ * Injects gentle spatial wind sway and smooth circular distance tapering around the player
+ * into a MeshStandardMaterial without losing PBR lighting/shadows.
  */
 export function applyMeadowWind(
   material: THREE.MeshStandardMaterial,
-  windUniforms: { uTime: { value: number } },
+  windUniforms: { uTime: { value: number }; uFocus?: { value: THREE.Vector2 } },
   swayStrength = 0.13,
-  _cacheSuffix = 'grass'
+  _cacheSuffix = 'grass',
+  fadeEnd = 0
 ): void {
-  material.customProgramCacheKey = () => 'meadow-wind-v1';
+  material.customProgramCacheKey = () => 'meadow-wind-v2';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = windUniforms.uTime;
     shader.uniforms.uWindStrength = { value: swayStrength };
+    shader.uniforms.uWindFocus = windUniforms.uFocus ?? { value: new THREE.Vector2(0, 0) };
+    shader.uniforms.uFadeEnd = { value: fadeEnd };
 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
         uniform float uWindTime;
-        uniform float uWindStrength;`
+        uniform float uWindStrength;
+        uniform vec2 uWindFocus;
+        uniform float uFadeEnd;`
       )
       .replace(
         '#include <begin_vertex>',
@@ -685,10 +691,16 @@ export function applyMeadowWind(
         #else
           windWorldXZ = vec2(modelMatrix[3][0], modelMatrix[3][2]);
         #endif
+        float fadeScale = 1.0;
+        if (uFadeEnd > 0.0) {
+          float focusDist = length(windWorldXZ - uWindFocus);
+          fadeScale = 1.0 - smoothstep(uFadeEnd * 0.62, uFadeEnd, focusDist);
+        }
+        transformed *= fadeScale;
         float windH = pow(max(clamp(position.y, 0.0, 2.0), 0.0001), 1.55);
         float gustWave = sin(uWindTime * 1.45 + windWorldXZ.x * 0.24 + windWorldXZ.y * 0.18);
         float microFlutter = cos(uWindTime * 3.1 + windWorldXZ.x * 0.85 - windWorldXZ.y * 0.72) * 0.35;
-        float sway = (gustWave + microFlutter) * uWindStrength * windH;
+        float sway = (gustWave + microFlutter) * uWindStrength * windH * fadeScale;
         transformed.x += sway;
         transformed.z += sway * 0.55;`
       );
