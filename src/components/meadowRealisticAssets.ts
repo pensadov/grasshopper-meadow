@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { createTextureFromCanvas } from '../utils/device';
+import { createTextureFromCanvas, IS_MOBILE_DEVICE } from '../utils/device';
 
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -816,3 +816,466 @@ export function createMeadowEnvTexture(): THREE.DataTexture {
   tex.needsUpdate = true;
   return tex;
 }
+
+export interface TreeGeometrySet {
+  trunk: THREE.BufferGeometry;
+  foliage: THREE.BufferGeometry;
+  dispose: () => void;
+}
+
+function prepareForMerge(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
+  if (nonIndexed !== geo) geo.dispose();
+  if (nonIndexed.attributes.uv) {
+    nonIndexed.deleteAttribute('uv');
+  }
+  if (!nonIndexed.attributes.normal) {
+    nonIndexed.computeVertexNormals();
+  }
+  return nonIndexed;
+}
+
+/**
+ * Builds a tapered, gently curving wood limb with bark fluting and vertex color shading.
+ */
+function buildTaperedBranch(
+  points: THREE.Vector3[],
+  baseRadius: number,
+  tipRadius: number,
+  radialSegs: number,
+  tubularSegs: number,
+  colorBottom: string,
+  colorTop: string
+): THREE.BufferGeometry {
+  const curve = new THREE.CatmullRomCurve3(points);
+  const frames = curve.computeFrenetFrames(tubularSegs, false);
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const cBot = new THREE.Color(colorBottom);
+  const cTop = new THREE.Color(colorTop);
+  const tmpCol = new THREE.Color();
+  const pt = new THREE.Vector3();
+  const N = new THREE.Vector3();
+  const B = new THREE.Vector3();
+
+  for (let i = 0; i <= tubularSegs; i++) {
+    const t = i / tubularSegs;
+    curve.getPointAt(t, pt);
+    N.copy(frames.normals[i]);
+    B.copy(frames.binormals[i]);
+    // Gentle root flare near base (t < 0.18)
+    const flare = t < 0.18 ? 1 + Math.pow(1 - t / 0.18, 2) * 0.38 : 1;
+    const radius = THREE.MathUtils.lerp(baseRadius, tipRadius, Math.pow(t, 0.85)) * flare;
+    tmpCol.lerpColors(cBot, cTop, t);
+
+    for (let j = 0; j <= radialSegs; j++) {
+      const ang = (j / radialSegs) * Math.PI * 2;
+      const flute = 1 + 0.08 * Math.sin(ang * 3 + t * 5.0);
+      const r = radius * flute;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+
+      const vx = pt.x + r * (cosA * N.x + sinA * B.x);
+      const vy = pt.y + r * (cosA * N.y + sinA * B.y);
+      const vz = pt.z + r * (cosA * N.z + sinA * B.z);
+      positions.push(vx, vy, vz);
+
+      const barkTone = 0.88 + 0.18 * (0.5 + 0.5 * Math.sin(ang * 2 + t * 8.0));
+      colors.push(tmpCol.r * barkTone, tmpCol.g * barkTone, tmpCol.b * barkTone);
+    }
+  }
+
+  const stride = radialSegs + 1;
+  for (let i = 0; i < tubularSegs; i++) {
+    for (let j = 0; j < radialSegs; j++) {
+      const a = i * stride + j;
+      const b = (i + 1) * stride + j;
+      const c = (i + 1) * stride + (j + 1);
+      const d = i * stride + (j + 1);
+      indices.push(a, b, d, b, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return prepareForMerge(geo);
+}
+
+/**
+ * Natural meadow broadleaf oak/maple tree (separate trunk+boughs and layered leafy crown).
+ */
+export function createBroadleafTreeGeometries(): TreeGeometrySet {
+  const rng = mulberry32(314159);
+  const trunkParts: THREE.BufferGeometry[] = [];
+  const foliageParts: THREE.BufferGeometry[] = [];
+
+  // Main gently curving trunk
+  trunkParts.push(
+    buildTaperedBranch(
+      [
+        new THREE.Vector3(0, -0.35, 0),
+        new THREE.Vector3(0.08, 1.4, -0.05),
+        new THREE.Vector3(-0.04, 3.1, 0.08),
+        new THREE.Vector3(0.05, 4.9, -0.04),
+      ],
+      0.44,
+      0.16,
+      7,
+      6,
+      '#3c2a1d',
+      '#614934'
+    )
+  );
+
+  // 5 spreading primary boughs reaching out into the crown
+  const boughSpecs = [
+    { ang: 0.25, len: 2.65, startY: 2.9, endY: 5.5 },
+    { ang: 1.55, len: 2.45, startY: 3.15, endY: 5.8 },
+    { ang: 2.75, len: 2.75, startY: 2.85, endY: 5.3 },
+    { ang: 4.05, len: 2.5, startY: 3.3, endY: 6.1 },
+    { ang: 5.25, len: 2.35, startY: 3.05, endY: 5.65 },
+  ];
+
+  const boughTips: THREE.Vector3[] = [];
+  for (const spec of boughSpecs) {
+    const cx = Math.cos(spec.ang);
+    const cz = Math.sin(spec.ang);
+    const mid = new THREE.Vector3(cx * spec.len * 0.55, (spec.startY + spec.endY) * 0.52, cz * spec.len * 0.55);
+    const tip = new THREE.Vector3(cx * spec.len, spec.endY, cz * spec.len);
+    boughTips.push(tip);
+
+    trunkParts.push(
+      buildTaperedBranch(
+        [new THREE.Vector3(0, spec.startY, 0), mid, tip],
+        0.19,
+        0.06,
+        5,
+        4,
+        '#4f3a29',
+        '#6e543d'
+      )
+    );
+  }
+
+  // Layered organic foliage clusters perched around bough tips + upper crown dome
+  const clusterCenters: { pos: THREE.Vector3; rad: number }[] = [
+    { pos: new THREE.Vector3(0, 6.75, 0), rad: 2.25 },
+    { pos: new THREE.Vector3(0.4, 7.65, -0.3), rad: 1.75 },
+    { pos: new THREE.Vector3(-0.7, 7.25, 0.55), rad: 1.65 },
+  ];
+
+  for (let i = 0; i < boughTips.length; i++) {
+    const tip = boughTips[i];
+    clusterCenters.push({
+      pos: tip.clone().add(new THREE.Vector3(0, 0.45, 0)),
+      rad: 1.72 + rng() * 0.38,
+    });
+    // Outer lower leaf clump on each bough for fuller natural silhouette
+    clusterCenters.push({
+      pos: tip.clone().multiplyScalar(1.22).setY(tip.y - 0.15 + rng() * 0.55),
+      rad: 1.28 + rng() * 0.32,
+    });
+    // Upper inner fill clump
+    clusterCenters.push({
+      pos: tip.clone().multiplyScalar(0.62).setY(tip.y + 1.15 + rng() * 0.45),
+      rad: 1.38 + rng() * 0.3,
+    });
+  }
+
+  const deepShadowCol = new THREE.Color('#254a18');
+  const midLeafCol = new THREE.Color('#477c26');
+  const sunlitTipCol = new THREE.Color('#7cb339');
+  const warmHighlightCol = new THREE.Color('#97c448');
+  const sunDir = new THREE.Vector3(32, 22, 18).normalize();
+  const tmpCol = new THREE.Color();
+
+  const clumpDetail = IS_MOBILE_DEVICE ? 1 : 2;
+  for (let c = 0; c < clusterCenters.length; c++) {
+    const { pos: center, rad } = clusterCenters[c];
+    const clump = new THREE.IcosahedronGeometry(rad, clumpDetail);
+    const nonIdx = prepareForMerge(clump);
+    const pAttr = nonIdx.attributes.position;
+    const cols = new Float32Array(pAttr.count * 3);
+
+    for (let v = 0; v < pAttr.count; v++) {
+      let vx = pAttr.getX(v);
+      let vy = pAttr.getY(v) * 0.78; // slightly flattened leafy boughs
+      let vz = pAttr.getZ(v);
+
+      // Irregular leafy ruffle displacement
+      const ruffle =
+        1 +
+        0.2 * Math.sin(vx * 2.1 + c * 1.9) * Math.cos(vz * 2.3 - c) +
+        0.14 * Math.cos(vy * 3.1 + vx * 1.5 + c);
+      vx *= ruffle;
+      vy *= ruffle;
+      vz *= ruffle;
+
+      const wx = vx + center.x;
+      const wy = vy + center.y;
+      const wz = vz + center.z;
+      pAttr.setXYZ(v, wx, wy, wz);
+
+      // Crown-level ambient occlusion + sunlit upper foliage gradient
+      const crownHeight = THREE.MathUtils.clamp((wy - 4.0) / 5.2, 0, 1);
+      const radialOut = THREE.MathUtils.clamp(Math.hypot(wx, wz) / 4.2, 0, 1);
+      const sunBias = THREE.MathUtils.clamp(
+        (vx * sunDir.x + vy * sunDir.y + vz * sunDir.z) / Math.max(0.1, rad),
+        -1,
+        1
+      );
+      const lightFactor = THREE.MathUtils.clamp(
+        crownHeight * 0.58 + radialOut * 0.16 + (sunBias * 0.5 + 0.5) * 0.34,
+        0,
+        1
+      );
+
+      if (lightFactor < 0.42) {
+        tmpCol.lerpColors(deepShadowCol, midLeafCol, lightFactor / 0.42);
+      } else if (lightFactor < 0.8) {
+        tmpCol.lerpColors(midLeafCol, sunlitTipCol, (lightFactor - 0.42) / 0.38);
+      } else {
+        tmpCol.lerpColors(sunlitTipCol, warmHighlightCol, (lightFactor - 0.8) / 0.2);
+      }
+      cols[v * 3] = tmpCol.r;
+      cols[v * 3 + 1] = tmpCol.g;
+      cols[v * 3 + 2] = tmpCol.b;
+    }
+
+    nonIdx.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    nonIdx.computeVertexNormals();
+    foliageParts.push(nonIdx);
+  }
+
+  const trunk = mergeGeometries(trunkParts, false);
+  const foliage = mergeGeometries(foliageParts, false);
+  trunkParts.forEach((p) => p.dispose());
+  foliageParts.forEach((p) => p.dispose());
+  trunk.computeVertexNormals();
+  foliage.computeVertexNormals();
+
+  return {
+    trunk,
+    foliage,
+    dispose: () => {
+      trunk.dispose();
+      foliage.dispose();
+    },
+  };
+}
+
+/**
+ * Natural hillside spruce/pine conifer tree with layered scalloped needle bough tiers.
+ */
+export function createConiferTreeGeometries(): TreeGeometrySet {
+  const trunk = buildTaperedBranch(
+    [
+      new THREE.Vector3(0, -0.35, 0),
+      new THREE.Vector3(0.03, 2.5, -0.02),
+      new THREE.Vector3(-0.02, 5.8, 0.02),
+      new THREE.Vector3(0, 8.8, 0),
+    ],
+    0.34,
+    0.06,
+    6,
+    5,
+    '#382519',
+    '#573d2b'
+  );
+
+  const foliageParts: THREE.BufferGeometry[] = [];
+  const tierCount = 7;
+  const darkPine = new THREE.Color('#1c3c21');
+  const midPine = new THREE.Color('#356330');
+  const sunlitPine = new THREE.Color('#5a8c43');
+  const tmpCol = new THREE.Color();
+
+  for (let t = 0; t < tierCount; t++) {
+    const frac = t / (tierCount - 1);
+    const tierY = 2.25 + frac * 7.15;
+    const radius = THREE.MathUtils.lerp(2.95, 0.72, Math.pow(frac, 0.88));
+    const height = THREE.MathUtils.lerp(2.45, 1.85, frac);
+    const radialSegs = t < 4 ? 10 : 8;
+
+    const cone = new THREE.ConeGeometry(radius, height, radialSegs, 2, false);
+    const nonIdx = prepareForMerge(cone);
+    const pAttr = nonIdx.attributes.position;
+    const cols = new Float32Array(pAttr.count * 3);
+    const yawOffset = t * 0.68;
+
+    for (let v = 0; v < pAttr.count; v++) {
+      let vx = pAttr.getX(v);
+      let vy = pAttr.getY(v);
+      let vz = pAttr.getZ(v);
+
+      const ang = Math.atan2(vz, vx);
+      const r = Math.hypot(vx, vz);
+      const localH = THREE.MathUtils.clamp((vy + height * 0.5) / height, 0, 1);
+
+      // Scalloped bough branches + natural downward tip droop around rim
+      if (r > 0.05) {
+        const lobe = 1 + 0.19 * Math.sin(ang * 5 + yawOffset) + 0.09 * Math.cos(ang * 3 - t);
+        vx *= lobe;
+        vz *= lobe;
+        if (localH < 0.35) {
+          vy -= (1 - localH / 0.35) * 0.28 * (0.65 + 0.35 * Math.sin(ang * 5 + yawOffset));
+        }
+      }
+
+      // Apply tier rotation
+      const cosY = Math.cos(yawOffset);
+      const sinY = Math.sin(yawOffset);
+      const rx = vx * cosY - vz * sinY;
+      const rz = vx * sinY + vz * cosY;
+      pAttr.setXYZ(v, rx, vy + tierY, rz);
+
+      const light = THREE.MathUtils.clamp(frac * 0.45 + localH * 0.55, 0, 1);
+      if (light < 0.45) {
+        tmpCol.lerpColors(darkPine, midPine, light / 0.45);
+      } else {
+        tmpCol.lerpColors(midPine, sunlitPine, (light - 0.45) / 0.55);
+      }
+      cols[v * 3] = tmpCol.r;
+      cols[v * 3 + 1] = tmpCol.g;
+      cols[v * 3 + 2] = tmpCol.b;
+    }
+
+    nonIdx.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    nonIdx.computeVertexNormals();
+    foliageParts.push(nonIdx);
+  }
+
+  const foliage = mergeGeometries(foliageParts, false);
+  foliageParts.forEach((p) => p.dispose());
+  foliage.computeVertexNormals();
+
+  return {
+    trunk,
+    foliage,
+    dispose: () => {
+      trunk.dispose();
+      foliage.dispose();
+    },
+  };
+}
+
+export interface MeadowTreePlacement {
+  x: number;
+  z: number;
+  species: 'broadleaf' | 'conifer';
+  scale: number;
+  rotY: number;
+  leanX: number;
+  leanZ: number;
+  tint: string;
+}
+
+/**
+ * Deterministically places scenic framing trees near the clearing ridges and natural
+ * copses/groves across the expanded rolling hills and valleys.
+ */
+export function generateMeadowTrees(
+  shadeSpots: { pos: number[]; radius: number }[],
+  maxTrees: number
+): MeadowTreePlacement[] {
+  const rng = mulberry32(902107);
+  const placements: MeadowTreePlacement[] = [];
+
+  const broadleafTints = ['#ffffff', '#f5fadf', '#e8f5da', '#faf4d8', '#dff0d5'];
+  const coniferTints = ['#ffffff', '#eef6ea', '#e2f0e4', '#f2f7e8'];
+
+  const canPlace = (x: number, z: number, minTreeGap: number): boolean => {
+    if (Math.abs(x) > 282 || Math.abs(z) > 282) return false;
+    if (Math.hypot(x, z) < 35) return false;
+    for (let i = 0; i < shadeSpots.length; i++) {
+      const s = shadeSpots[i];
+      if (Math.hypot(x - s.pos[0], z - s.pos[2]) < s.radius + 4.8) return false;
+    }
+    for (let i = 0; i < placements.length; i++) {
+      if (Math.hypot(x - placements[i].x, z - placements[i].z) < minTreeGap) return false;
+    }
+    return true;
+  };
+
+  const addTree = (x: number, z: number, species: 'broadleaf' | 'conifer', scale: number, minGap: number) => {
+    if (placements.length >= maxTrees) return false;
+    if (!canPlace(x, z, minGap)) return false;
+    const palette = species === 'broadleaf' ? broadleafTints : coniferTints;
+    placements.push({
+      x,
+      z,
+      species,
+      scale,
+      rotY: rng() * Math.PI * 2,
+      leanX: (rng() - 0.5) * 0.055,
+      leanZ: (rng() - 0.5) * 0.055,
+      tint: palette[Math.floor(rng() * palette.length)],
+    });
+    return true;
+  };
+
+  // Scenic framing ridge trees visible right from the starting meadow clearing (camera looks toward -X, -Z)
+  const framingTrees: [number, number, 'broadleaf' | 'conifer', number][] = [
+    [-48, -56, 'broadleaf', 1.25],
+    [-64, -44, 'conifer', 1.18],
+    [-34, -74, 'broadleaf', 1.1],
+    [-82, -88, 'conifer', 1.32],
+    [-92, -62, 'broadleaf', 1.28],
+    [-16, -62, 'conifer', 1.05],
+    [-68, -14, 'broadleaf', 1.15],
+    [42, -52, 'broadleaf', 1.18],
+    [-54, 46, 'conifer', 1.22],
+    [52, 42, 'broadleaf', 1.15],
+  ];
+  for (const [fx, fz, sp, sc] of framingTrees) {
+    addTree(fx, fz, sp, sc, 8.5);
+  }
+
+  // Natural hilltop groves & valley copses spread across the entire playable meadow & distant ridges
+  const groveCount = Math.max(12, Math.floor(maxTrees / 3.2));
+  for (let g = 0; g < groveCount && placements.length < maxTrees; g++) {
+    const angle = (g / groveCount) * Math.PI * 2 + (rng() - 0.5) * 0.45;
+    const dist = 58 + Math.sqrt((g + 0.4) / groveCount) * 218 + (rng() - 0.5) * 22;
+    const gx = Math.cos(angle) * dist;
+    const gz = Math.sin(angle) * dist;
+    const groveSpeciesBias = rng();
+    const members = 2 + Math.floor(rng() * 4);
+
+    for (let m = 0; m < members && placements.length < maxTrees; m++) {
+      const mAng = rng() * Math.PI * 2;
+      const mDist = m === 0 ? 0 : 7.5 + rng() * 16;
+      const tx = gx + Math.cos(mAng) * mDist;
+      const tz = gz + Math.sin(mAng) * mDist;
+      const species: 'broadleaf' | 'conifer' =
+        groveSpeciesBias < 0.35
+          ? 'conifer'
+          : groveSpeciesBias > 0.72
+          ? 'broadleaf'
+          : rng() < 0.52
+          ? 'broadleaf'
+          : 'conifer';
+      const scale = 0.88 + rng() * 0.68;
+      addTree(tx, tz, species, scale, 7.5);
+    }
+  }
+
+  // Fill any remaining slots with solitary meadow trees
+  let safety = 0;
+  while (placements.length < maxTrees && safety < maxTrees * 6) {
+    safety++;
+    const ang = rng() * Math.PI * 2;
+    const dist = 48 + Math.sqrt(rng()) * 225;
+    const x = Math.cos(ang) * dist;
+    const z = Math.sin(ang) * dist;
+    const species: 'broadleaf' | 'conifer' = rng() < 0.58 ? 'broadleaf' : 'conifer';
+    addTree(x, z, species, 0.85 + rng() * 0.65, 9.5);
+  }
+
+  return placements;
+}
+

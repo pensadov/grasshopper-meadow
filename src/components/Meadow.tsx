@@ -1,8 +1,13 @@
 import React, { useMemo, useRef, useEffect } from 'react';
-import { Sky } from '@react-three/drei';
 import { useThree, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { createMeadowEnvTexture } from './meadowRealisticAssets';
+import {
+  createMeadowEnvTexture,
+  createBroadleafTreeGeometries,
+  createConiferTreeGeometries,
+  generateMeadowTrees,
+} from './meadowRealisticAssets';
+import { MeadowSky } from './MeadowSky';
 import { WORLD_TERRAIN_SIZE } from './terrainUtils';
 import { IS_MOBILE_DEVICE } from '../utils/device';
 
@@ -14,6 +19,7 @@ interface MeadowProps {
 
 const BASIC_GRASS_PATCH = 110;
 const BASIC_DETAIL_PATCH = 96;
+const BASIC_TREE_COUNT = IS_MOBILE_DEVICE ? 36 : 80;
 
 function wrapBasicCoord(value: number, center: number, patchSize: number, halfPatch: number): number {
   let d = value - center;
@@ -35,6 +41,10 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
   const flowerRef = useRef<THREE.InstancedMesh>(null);
   const pebbleRef = useRef<THREE.InstancedMesh>(null);
   const leafRef = useRef<THREE.InstancedMesh>(null);
+  const broadleafTrunkRef = useRef<THREE.InstancedMesh>(null);
+  const broadleafFoliageRef = useRef<THREE.InstancedMesh>(null);
+  const coniferTrunkRef = useRef<THREE.InstancedMesh>(null);
+  const coniferFoliageRef = useRef<THREE.InstancedMesh>(null);
   const sunLightRef = useRef<THREE.DirectionalLight>(null);
   const sunTargetObj = useMemo(() => new THREE.Object3D(), []);
   const lastStreamCenterRef = useRef({ x: 0, z: 0 });
@@ -277,6 +287,81 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
     }
   });
 
+  const treeAssets = useMemo(() => {
+    const broadleaf = createBroadleafTreeGeometries();
+    const conifer = createConiferTreeGeometries();
+    const trunkMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.92,
+      envMapIntensity: 0,
+    });
+    const foliageMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.84,
+      envMapIntensity: 0,
+    });
+    return {
+      broadleaf,
+      conifer,
+      trunkMat,
+      foliageMat,
+      dispose: () => {
+        broadleaf.dispose();
+        conifer.dispose();
+        trunkMat.dispose();
+        foliageMat.dispose();
+      },
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      treeAssets.dispose();
+    };
+  }, [treeAssets]);
+
+  const treeGroups = useMemo(() => {
+    const all = generateMeadowTrees(shadeSpots, BASIC_TREE_COUNT);
+    return {
+      broadleaf: all.filter((t) => t.species === 'broadleaf'),
+      conifer: all.filter((t) => t.species === 'conifer'),
+    };
+  }, [shadeSpots]);
+
+  useEffect(() => {
+    const matrix = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const euler = new THREE.Euler();
+    const scl = new THREE.Vector3();
+    const tintColor = new THREE.Color();
+
+    const populate = (
+      list: typeof treeGroups.broadleaf,
+      trunkMesh: THREE.InstancedMesh | null,
+      foliageMesh: THREE.InstancedMesh | null
+    ) => {
+      if (!trunkMesh || !foliageMesh) return;
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        pos.set(t.x, -0.05, t.z);
+        euler.set(t.leanX, t.rotY, t.leanZ);
+        quat.setFromEuler(euler);
+        scl.set(t.scale, t.scale, t.scale);
+        matrix.compose(pos, quat, scl);
+        trunkMesh.setMatrixAt(i, matrix);
+        foliageMesh.setMatrixAt(i, matrix);
+        foliageMesh.setColorAt(i, tintColor.set(t.tint));
+      }
+      trunkMesh.instanceMatrix.needsUpdate = true;
+      foliageMesh.instanceMatrix.needsUpdate = true;
+      if (foliageMesh.instanceColor) foliageMesh.instanceColor.needsUpdate = true;
+    };
+
+    populate(treeGroups.broadleaf, broadleafTrunkRef.current, broadleafFoliageRef.current);
+    populate(treeGroups.conifer, coniferTrunkRef.current, coniferFoliageRef.current);
+  }, [treeGroups]);
+
   const { scene } = useThree();
 
   useEffect(() => {
@@ -296,7 +381,12 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
 
   return (
     <>
-      {!paused && <Sky distance={450000} sunPosition={[10, 12, 5]} inclination={0} azimuth={0.25} />}
+      {!paused && (
+        <>
+          <MeadowSky paused={paused} sunDirection={[20, 22, 10]} />
+          <fog attach="fog" args={['#cfe6fb', 145, 420]} />
+        </>
+      )}
       
       <group visible={!paused}>
       {/* Ground */}
@@ -304,6 +394,44 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
         <planeGeometry args={[WORLD_TERRAIN_SIZE, WORLD_TERRAIN_SIZE]} />
         <meshStandardMaterial color="#a3e635" roughness={0.92} />
       </mesh>
+
+      {/* Broadleaf & Conifer Trees */}
+      {treeGroups.broadleaf.length > 0 && (
+        <>
+          <instancedMesh
+            ref={broadleafTrunkRef}
+            args={[treeAssets.broadleaf.trunk, treeAssets.trunkMat, treeGroups.broadleaf.length]}
+            castShadow={!IS_MOBILE_DEVICE}
+            receiveShadow
+            frustumCulled={false}
+          />
+          <instancedMesh
+            ref={broadleafFoliageRef}
+            args={[treeAssets.broadleaf.foliage, treeAssets.foliageMat, treeGroups.broadleaf.length]}
+            castShadow={!IS_MOBILE_DEVICE}
+            receiveShadow
+            frustumCulled={false}
+          />
+        </>
+      )}
+      {treeGroups.conifer.length > 0 && (
+        <>
+          <instancedMesh
+            ref={coniferTrunkRef}
+            args={[treeAssets.conifer.trunk, treeAssets.trunkMat, treeGroups.conifer.length]}
+            castShadow={!IS_MOBILE_DEVICE}
+            receiveShadow
+            frustumCulled={false}
+          />
+          <instancedMesh
+            ref={coniferFoliageRef}
+            args={[treeAssets.conifer.foliage, treeAssets.foliageMat, treeGroups.conifer.length]}
+            castShadow={!IS_MOBILE_DEVICE}
+            receiveShadow
+            frustumCulled={false}
+          />
+        </>
+      )}
 
       {/* Grass blades */}
       <instancedMesh ref={grassRef} args={[undefined, undefined, grassCount]} receiveShadow frustumCulled={false}>
