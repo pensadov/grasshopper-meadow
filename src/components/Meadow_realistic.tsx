@@ -21,13 +21,13 @@ interface MeadowRealisticProps {
   paused?: boolean;
 }
 
-const GRASS_COUNT = IS_MOBILE_DEVICE ? 1200 : 3800;
-const STALK_COUNT = IS_MOBILE_DEVICE ? 80 : 220;
-const DAISY_COUNT = IS_MOBILE_DEVICE ? 35 : 85;
-const BUTTERCUP_COUNT = IS_MOBILE_DEVICE ? 35 : 80;
-const CLOVER_COUNT = IS_MOBILE_DEVICE ? 30 : 75;
-const PEBBLE_COUNT = IS_MOBILE_DEVICE ? 30 : 70;
-const LEAF_COUNT = IS_MOBILE_DEVICE ? 20 : 40;
+const GRASS_COUNT = IS_MOBILE_DEVICE ? 900 : 3800;
+const STALK_COUNT = IS_MOBILE_DEVICE ? 60 : 220;
+const DAISY_COUNT = IS_MOBILE_DEVICE ? 25 : 85;
+const BUTTERCUP_COUNT = IS_MOBILE_DEVICE ? 25 : 80;
+const CLOVER_COUNT = IS_MOBILE_DEVICE ? 25 : 75;
+const PEBBLE_COUNT = IS_MOBILE_DEVICE ? 25 : 70;
+const LEAF_COUNT = IS_MOBILE_DEVICE ? 15 : 40;
 
 const UP_VEC = new THREE.Vector3(0, 1, 0);
 
@@ -113,7 +113,13 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     const fernGeo = createFernClusterGeometry();
     const shadeRocks = shadeSpots.map((_, idx) => createSculptedRockGeometry(101 + idx * 37, 1, 2));
 
-    // Wind-animated PBR materials
+    // Wind-animated PBR materials (skip custom vertex shaders on mobile for faster, safer shader compilation)
+    const attachWind = (mat: THREE.MeshStandardMaterial, strength: number, key: string) => {
+      if (!IS_MOBILE_DEVICE) {
+        applyMeadowWind(mat, windUniforms, strength, key);
+      }
+    };
+
     const grassMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.78,
@@ -121,7 +127,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       envMapIntensity: 0,
       side: THREE.DoubleSide,
     });
-    applyMeadowWind(grassMat, windUniforms, 0.11, 'blade');
+    attachWind(grassMat, 0.11, 'blade');
 
     const stalkMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -130,7 +136,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       envMapIntensity: 0,
       side: THREE.DoubleSide,
     });
-    applyMeadowWind(stalkMat, windUniforms, 0.16, 'stalk');
+    attachWind(stalkMat, 0.16, 'stalk');
 
     const flowerStemMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -138,7 +144,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       envMapIntensity: 0,
       side: THREE.DoubleSide,
     });
-    applyMeadowWind(flowerStemMat, windUniforms, 0.12, 'fstem');
+    attachWind(flowerStemMat, 0.12, 'fstem');
 
     const daisyPetalMat = new THREE.MeshStandardMaterial({
       color: '#f8fafc',
@@ -147,14 +153,14 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       envMapIntensity: 0,
       side: THREE.DoubleSide,
     });
-    applyMeadowWind(daisyPetalMat, windUniforms, 0.12, 'dpetal');
+    attachWind(daisyPetalMat, 0.12, 'dpetal');
 
     const daisyCenterMat = new THREE.MeshStandardMaterial({
       color: '#eab308',
       roughness: 0.88,
       envMapIntensity: 0,
     });
-    applyMeadowWind(daisyCenterMat, windUniforms, 0.12, 'dcenter');
+    attachWind(daisyCenterMat, 0.12, 'dcenter');
 
     const buttercupMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -163,14 +169,14 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
       envMapIntensity: 0,
       side: THREE.DoubleSide,
     });
-    applyMeadowWind(buttercupMat, windUniforms, 0.12, 'buttercup');
+    attachWind(buttercupMat, 0.12, 'buttercup');
 
     const cloverHeadMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.78,
       envMapIntensity: 0,
     });
-    applyMeadowWind(cloverHeadMat, windUniforms, 0.12, 'clover');
+    attachWind(cloverHeadMat, 0.12, 'clover');
 
     return {
       textures,

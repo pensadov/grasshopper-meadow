@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, Suspense, useRef, useEffect } from 'react';
+import React, { useState, useMemo, Suspense, useRef, useEffect, useCallback } from 'react';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera, Environment, ContactShadows } from '@react-three/drei';
 import { XR, createXRStore } from '@react-three/xr';
@@ -286,24 +286,43 @@ const TargetIndicator = ({
   );
 };
 
-const store = createXRStore({ emulate: false });
+const store = createXRStore({ emulate: false, offerSession: false });
+
+const FirstFrameWatcher = ({ onFirstFrame }: { onFirstFrame: () => void }) => {
+  const firedRef = useRef(false);
+  useFrame(() => {
+    if (!firedRef.current) {
+      firedRef.current = true;
+      onFirstFrame();
+    }
+  });
+  return null;
+};
 
 class SceneErrorBoundary extends React.Component<
   { children: React.ReactNode },
-  { hasError: boolean }
+  { hasError: boolean; errorMessage: string }
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false };
+    this.state = { hasError: false, errorMessage: '' };
   }
-  static getDerivedStateFromError() {
-    return { hasError: true };
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      hasError: true,
+      errorMessage: error instanceof Error ? error.message : String(error),
+    };
   }
   render() {
     if (this.state.hasError) {
       return (
-        <div className="w-full h-screen bg-sky-100 flex flex-col items-center justify-center gap-3 p-6 text-slate-700 font-sans">
+        <div className="fixed inset-0 w-full h-dvh bg-sky-100 flex flex-col items-center justify-center gap-3 p-6 text-center text-slate-700 font-sans">
           <p className="text-sm font-semibold">The 3D meadow view hit a graphics error.</p>
+          {this.state.errorMessage && (
+            <p className="max-w-xs break-words rounded-lg bg-white/80 px-3 py-2 font-mono text-[11px] text-rose-700 border border-rose-200">
+              {this.state.errorMessage}
+            </p>
+          )}
           <button
             onClick={() => window.location.reload()}
             className="px-4 py-2 rounded-xl bg-lime-600 text-white text-xs font-bold uppercase tracking-wider shadow"
@@ -318,13 +337,20 @@ class SceneErrorBoundary extends React.Component<
 }
 
 export default function App() {
-  const [bugCount, setBugCount] = useState(IS_MOBILE_DEVICE ? 12 : 25);
+  const [bugCount, setBugCount] = useState(IS_MOBILE_DEVICE ? 8 : 25);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
   const [zoomDistance, setZoomDistance] = useState(85);
   const [mode, setMode] = useState<'easy' | 'hard'>('hard');
   const [envMode, setEnvMode] = useState<EnvironmentMode>('realistic');
   const [controlsCollapsed, setControlsCollapsed] = useState(true);
   const [contextLost, setContextLost] = useState(false);
+  const [glError, setGlError] = useState<string | null>(null);
+  const [renderStalled, setRenderStalled] = useState(false);
+  const [hasRenderedFrame, setHasRenderedFrame] = useState(false);
+  const [diagStage, setDiagStage] = useState('mounting');
+  const [glRendererInfo, setGlRendererInfo] = useState<string | null>(null);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [canvasKey, setCanvasKey] = useState(0);
   const [analyzeMode, setAnalyzeMode] = useState(false);
   const [analyzeModel, setAnalyzeModel] = useState<AnalyzeModelId>('lubber');
   const [analyzeVariant, setAnalyzeVariant] = useState(0);
@@ -504,64 +530,186 @@ export default function App() {
 
   const visibleGrasshoppers = grasshoppers.slice(0, bugCount);
 
+  // Capture uncaught runtime errors / promise rejections for graphics diagnostics
+  useEffect(() => {
+    const onError = (event: ErrorEvent) => {
+      const msg = event.message || String(event.error || 'Unknown error');
+      setRuntimeError((prev) => prev || msg);
+    };
+    const onRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason instanceof Error ? event.reason.message : String(event.reason);
+      setRuntimeError((prev) => prev || reason);
+    };
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
+
+  // Watchdog: surface diagnostics if no 3D frame renders within 6 seconds
+  useEffect(() => {
+    if (hasRenderedFrame || glError || contextLost) {
+      setRenderStalled(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRenderStalled(true);
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [hasRenderedFrame, glError, contextLost, canvasKey]);
+
+  const handleFirstFrame = useCallback(() => {
+    setHasRenderedFrame(true);
+    setRenderStalled(false);
+    setDiagStage('rendering');
+  }, []);
+
+  const createRenderer = useCallback((defaultProps: any) => {
+    const canvas = defaultProps.canvas as HTMLCanvasElement;
+    let creationStatus = '';
+    setDiagStage('creating-webgl');
+
+    if (canvas && typeof canvas.addEventListener === 'function') {
+      canvas.addEventListener(
+        'webglcontextcreationerror',
+        (e: Event) => {
+          const msg = (e as WebGLContextEvent).statusMessage;
+          if (msg) creationStatus = msg;
+        },
+        false
+      );
+      canvas.addEventListener(
+        'webglcontextlost',
+        (e: Event) => {
+          e.preventDefault();
+          setDiagStage('context-lost');
+          setContextLost(true);
+        },
+        false
+      );
+      canvas.addEventListener(
+        'webglcontextrestored',
+        () => {
+          setDiagStage('context-restored');
+          setContextLost(false);
+        },
+        false
+      );
+    }
+
+    const attempts: THREE.WebGLRendererParameters[] = [
+      {
+        canvas,
+        alpha: false,
+        antialias: !IS_MOBILE_DEVICE,
+        powerPreference: IS_MOBILE_DEVICE ? 'default' : 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      },
+      {
+        canvas,
+        alpha: false,
+        antialias: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+        precision: 'mediump',
+      },
+    ];
+
+    let lastErr: unknown = null;
+    for (const opts of attempts) {
+      try {
+        const renderer = new THREE.WebGLRenderer(opts);
+        const glCtx = renderer.getContext();
+        try {
+          const dbg = glCtx.getExtension('WEBGL_debug_renderer_info');
+          const rendererName = dbg
+            ? glCtx.getParameter(dbg.UNMASKED_RENDERER_WEBGL)
+            : glCtx.getParameter(glCtx.RENDERER);
+          setGlRendererInfo(String(rendererName || 'WebGL'));
+        } catch {
+          setGlRendererInfo('WebGL');
+        }
+        setDiagStage('webgl-ready');
+        return renderer;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    const errMsg = lastErr instanceof Error ? lastErr.message : String(lastErr || 'Failed to create WebGL context');
+    const fullMsg = creationStatus ? `${errMsg} (${creationStatus})` : errMsg;
+    setDiagStage('webgl-failed');
+    setGlError(fullMsg);
+    throw lastErr instanceof Error ? lastErr : new Error(fullMsg);
+  }, []);
+
+  const handleUseBasicFallback = () => {
+    setEnvMode('basic');
+    setMode('easy');
+    setBugCount((c) => Math.min(c, 6));
+    setContextLost(false);
+    setGlError(null);
+    setRenderStalled(false);
+    setHasRenderedFrame(false);
+    setRuntimeError(null);
+    setDiagStage('retrying-basic');
+    setCanvasKey((k) => k + 1);
+  };
+
+  const showRecoveryOverlay = contextLost || Boolean(glError) || renderStalled;
+
   return (
     <SceneErrorBoundary>
-    <div className={`w-full h-screen h-[100dvh] relative overflow-hidden font-sans ${analyzeMode ? 'bg-[#e9eee4]' : 'bg-sky-100'}`}>
-      {contextLost && (
+    <div className={`fixed inset-0 w-full h-dvh overflow-hidden font-sans ${analyzeMode ? 'bg-[#e9eee4]' : 'bg-sky-100'}`}>
+      {showRecoveryOverlay && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-sky-100/95 p-6 text-center text-slate-800">
-          <p className="mb-2 text-sm font-semibold">3D graphics context was reset by your device</p>
-          <p className="mb-4 max-w-xs text-xs text-slate-600">
-            Reload to restore the scene, or switch to the lighter Basic environment.
+          <p className="mb-2 text-sm font-semibold">
+            {glError
+              ? 'Could not start 3D graphics (WebGL)'
+              : contextLost
+              ? '3D graphics context was reset by your device'
+              : '3D scene is taking too long to render'}
           </p>
-          <div className="flex gap-2">
+          <p className="mb-3 max-w-xs text-xs text-slate-600">
+            {glError
+              ? 'If this tab previously crashed WebGL, closing and reopening it in Chrome usually clears the block. You can also try Basic Mode.'
+              : 'Reload to restore the scene, or switch to the lighter Basic environment.'}
+          </p>
+          <div className="mb-4 max-w-xs break-words rounded-lg bg-white/80 px-3 py-2 text-left font-mono text-[10px] text-slate-600 border border-slate-200">
+            <div>stage: {diagStage}</div>
+            <div>mobile: {String(IS_MOBILE_DEVICE)} · env: {envMode} · bugs: {bugCount}</div>
+            {glRendererInfo && <div>gpu: {glRendererInfo}</div>}
+            {glError && <div className="text-rose-700">webgl: {glError}</div>}
+            {runtimeError && <div className="text-rose-700">err: {runtimeError}</div>}
+          </div>
+          <div className="flex flex-wrap justify-center gap-2">
             <button
               onClick={() => window.location.reload()}
               className="rounded-xl bg-lime-600 px-4 py-2 text-xs font-bold text-white shadow"
             >
               Reload Scene
             </button>
-            {envMode !== 'basic' && (
-              <button
-                onClick={() => {
-                  setEnvMode('basic');
-                  setBugCount((c) => Math.min(c, 8));
-                  setContextLost(false);
-                }}
-                className="rounded-xl bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow border border-slate-200"
-              >
-                Use Basic Mode
-              </button>
-            )}
+            <button
+              onClick={handleUseBasicFallback}
+              className="rounded-xl bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow border border-slate-200"
+            >
+              Use Basic Mode
+            </button>
           </div>
         </div>
       )}
       {/* Single Shared 3D Scene Canvas */}
+      {!glError && (
       <Canvas
+        key={canvasKey}
         shadows={IS_MOBILE_DEVICE ? false : { type: THREE.PCFShadowMap }}
         dpr={IS_MOBILE_DEVICE ? 1 : [1, 1.5]}
-        gl={{
-          antialias: !IS_MOBILE_DEVICE,
-          powerPreference: IS_MOBILE_DEVICE ? 'default' : 'high-performance',
-        }}
-        onCreated={({ gl }) => {
-          const canvas = gl.domElement;
-          canvas.addEventListener(
-            'webglcontextlost',
-            (e) => {
-              e.preventDefault();
-              setContextLost(true);
-            },
-            false
-          );
-          canvas.addEventListener(
-            'webglcontextrestored',
-            () => {
-              setContextLost(false);
-            },
-            false
-          );
-        }}
+        gl={createRenderer}
       >
+        <color attach="background" args={[analyzeMode ? '#e9eee4' : '#dbeafe']} />
+        <FirstFrameWatcher onFirstFrame={handleFirstFrame} />
         <XR store={store}>
           {!analyzeMode ? (
             <>
@@ -641,6 +789,7 @@ export default function App() {
           </group>
         </XR>
       </Canvas>
+      )}
 
       {analyzeMode ? (
         <AnalyzeOverlay
@@ -866,30 +1015,30 @@ export default function App() {
       </div>
 
       {/* VR & Analyze Controls */}
-      <div className="absolute bottom-6 left-6 pointer-events-auto flex flex-wrap items-center gap-2.5">
+      <div className="absolute bottom-4 left-4 sm:bottom-6 sm:left-6 pointer-events-auto flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-2.5">
         <button 
           onClick={() => store.enterVR()}
-          className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white p-3 px-5 rounded-2xl shadow-xl transition-all border border-indigo-500"
+          className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white py-2.5 px-4 sm:p-3 sm:px-5 rounded-2xl shadow-xl transition-all border border-indigo-500"
           title="Enter VR Mode"
         >
-          <Glasses size={20} />
+          <Glasses size={18} />
           <span className="font-bold uppercase tracking-wider text-xs">Enter VR</span>
         </button>
         <button 
           onClick={enterAnalyzeMode}
-          className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white p-3 px-5 rounded-2xl shadow-xl transition-all border border-emerald-500"
+          className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 px-4 sm:p-3 sm:px-5 rounded-2xl shadow-xl transition-all border border-emerald-500"
           title="Open Full Screen Grasshopper Inspector"
         >
-          <Microscope size={20} />
+          <Microscope size={18} />
           <span className="font-bold uppercase tracking-wider text-xs">Enter Analyze</span>
         </button>
       </div>
 
       {/* Interaction Hint & 4-Way Movement D-Pad */}
-      <div className="absolute bottom-6 right-6 pointer-events-none flex flex-col items-end gap-3">
+      <div className="absolute bottom-4 right-4 sm:bottom-6 sm:right-6 pointer-events-none flex flex-col items-end gap-3">
         {/* 4-Way Ground Movement Pad + Reset View */}
         <div 
-          className="pointer-events-auto bg-white/80 backdrop-blur-md p-2 rounded-3xl shadow-2xl border border-white/50 grid grid-cols-3 gap-1.5"
+          className="pointer-events-auto bg-white/80 backdrop-blur-md p-1.5 sm:p-2 rounded-3xl shadow-2xl border border-white/50 grid grid-cols-3 gap-1 sm:gap-1.5"
         >
           <div />
           <button 
@@ -897,7 +1046,7 @@ export default function App() {
             onPointerUp={() => setMovement(m => ({ ...m, forward: false }))}
             onPointerLeave={() => setMovement(m => ({ ...m, forward: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, forward: false }))}
-            className={`p-3 rounded-2xl transition-all ${movement.forward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+            className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.forward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
             title="Move Forward (W / Up)"
           >
             <ArrowUp size={20} />
@@ -909,14 +1058,14 @@ export default function App() {
             onPointerUp={() => setMovement(m => ({ ...m, left: false }))}
             onPointerLeave={() => setMovement(m => ({ ...m, left: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, left: false }))}
-            className={`p-3 rounded-2xl transition-all ${movement.left ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+            className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.left ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
             title="Move Left (Left Arrow)"
           >
             <ArrowLeft size={20} />
           </button>
           <button 
             onClick={handleResetView}
-            className="p-3 rounded-2xl bg-slate-100 text-slate-600 hover:bg-lime-100 hover:text-lime-700 active:scale-95 transition-all"
+            className="p-2.5 sm:p-3 rounded-2xl bg-slate-100 text-slate-600 hover:bg-lime-100 hover:text-lime-700 active:scale-95 transition-all"
             title="Reset Camera View (R)"
           >
             <LocateFixed size={18} />
@@ -926,7 +1075,7 @@ export default function App() {
             onPointerUp={() => setMovement(m => ({ ...m, right: false }))}
             onPointerLeave={() => setMovement(m => ({ ...m, right: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, right: false }))}
-            className={`p-3 rounded-2xl transition-all ${movement.right ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+            className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.right ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
             title="Move Right (Right Arrow)"
           >
             <ArrowRight size={20} />
@@ -938,7 +1087,7 @@ export default function App() {
             onPointerUp={() => setMovement(m => ({ ...m, backward: false }))}
             onPointerLeave={() => setMovement(m => ({ ...m, backward: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, backward: false }))}
-            className={`p-3 rounded-2xl transition-all ${movement.backward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+            className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.backward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
             title="Move Backward (S / Down)"
           >
             <ArrowDown size={20} />

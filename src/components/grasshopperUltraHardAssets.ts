@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { createTextureFromCanvas, IS_MOBILE_DEVICE } from '../utils/device';
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -13,28 +14,28 @@ function mulberry32(seed: number) {
 }
 
 export interface UltraHardTextureSet {
-  chitinBump?: THREE.CanvasTexture;
-  chitinRoughness?: THREE.CanvasTexture;
-  pronotumMap: THREE.CanvasTexture;
-  pronotumBump?: THREE.CanvasTexture;
-  craniumMap: THREE.CanvasTexture;
-  abdomenMap: THREE.CanvasTexture;
-  pleuraMap: THREE.CanvasTexture;
-  eyeMap: THREE.CanvasTexture;
-  eyeBump?: THREE.CanvasTexture;
-  tegmenMap: THREE.CanvasTexture;
-  tegmenBump?: THREE.CanvasTexture;
-  femurMap: THREE.CanvasTexture;
-  femurBump?: THREE.CanvasTexture;
-  tibiaMap: THREE.CanvasTexture;
-  antennaMap: THREE.CanvasTexture;
-  limbMap: THREE.CanvasTexture;
+  chitinBump?: THREE.Texture;
+  chitinRoughness?: THREE.Texture;
+  pronotumMap: THREE.Texture;
+  pronotumBump?: THREE.Texture;
+  craniumMap: THREE.Texture;
+  abdomenMap: THREE.Texture;
+  pleuraMap: THREE.Texture;
+  eyeMap: THREE.Texture;
+  eyeBump?: THREE.Texture;
+  tegmenMap: THREE.Texture;
+  tegmenBump?: THREE.Texture;
+  femurMap: THREE.Texture;
+  femurBump?: THREE.Texture;
+  tibiaMap: THREE.Texture;
+  antennaMap: THREE.Texture;
+  limbMap: THREE.Texture;
 }
 
 interface UltraHardSharedBumpMaps {
-  chitinBump: THREE.CanvasTexture;
-  chitinRoughness: THREE.CanvasTexture;
-  eyeBump: THREE.CanvasTexture;
+  chitinBump: THREE.Texture;
+  chitinRoughness: THREE.Texture;
+  eyeBump: THREE.Texture;
 }
 
 const ultraTextureCache = new Map<string, UltraHardTextureSet>();
@@ -44,17 +45,8 @@ function getSharedUltraHardBumpMaps(maxAnisotropy: number): UltraHardSharedBumpM
   if (ultraSharedBumpCache) return ultraSharedBumpCache;
   const rand = mulberry32(44921);
 
-  const prepData = (canvas: HTMLCanvasElement, rx = 1, ry = 1) => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.NoColorSpace;
-    tex.anisotropy = maxAnisotropy;
-    if (rx > 1 || ry > 1) {
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(rx, ry);
-    }
-    return tex;
-  };
+  const prepData = (canvas: HTMLCanvasElement, rx = 1, ry = 1) =>
+    createTextureFromCanvas(canvas, THREE.NoColorSpace, maxAnisotropy, rx, ry);
 
   // Shared micro-chitin cuticle pitting & roughness (128x128)
   const cbCanvas = document.createElement('canvas');
@@ -153,35 +145,13 @@ export function getUltraHardTextures(
   const rustFlank = vIdx === 0 ? '#a84d1a' : vIdx === 1 ? '#963f15' : '#b85b22';
   const crimsonWing = vIdx === 0 ? '#bd322b' : vIdx === 1 ? '#a82622' : '#cc4135';
 
-  const prepColor = (canvas: HTMLCanvasElement, rx = 1, ry = 1) => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = maxAnisotropy;
-    if (rx > 1 || ry > 1) {
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(rx, ry);
-    }
-    return tex;
-  };
+  const prepColor = (canvas: HTMLCanvasElement, rx = 1, ry = 1) =>
+    createTextureFromCanvas(canvas, THREE.SRGBColorSpace, maxAnisotropy, rx, ry);
 
-  const prepData = (canvas: HTMLCanvasElement, rx = 1, ry = 1) => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.NoColorSpace;
-    tex.anisotropy = maxAnisotropy;
-    if (rx > 1 || ry > 1) {
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(rx, ry);
-    }
-    return tex;
-  };
+  const prepData = (canvas: HTMLCanvasElement, rx = 1, ry = 1) =>
+    createTextureFromCanvas(canvas, THREE.NoColorSpace, maxAnisotropy, rx, ry);
 
-  const isMobile =
-    typeof window !== 'undefined' &&
-    (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
-      (window.matchMedia?.('(pointer: coarse)').matches && window.innerWidth <= 1024));
-  const texScale = includeBump ? (isMobile ? 0.25 : 0.5) : isMobile ? 0.125 : 0.25;
+  const texScale = includeBump ? (IS_MOBILE_DEVICE ? 0.25 : 0.5) : IS_MOBILE_DEVICE ? 0.125 : 0.25;
   const createScaledCanvas = (w: number, h: number, scale = texScale) => {
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(32, Math.round(w * scale));

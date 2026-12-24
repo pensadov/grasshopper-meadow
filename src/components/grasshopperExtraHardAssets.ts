@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { createTextureFromCanvas, IS_MOBILE_DEVICE } from '../utils/device';
 
 export interface GrasshopperMorphPalette {
   name: string;
@@ -102,24 +103,24 @@ function mulberry32(seed: number) {
 }
 
 export interface GrasshopperTextureSet {
-  chitinBump?: THREE.CanvasTexture;
-  chitinRoughness?: THREE.CanvasTexture;
-  pronotumMap: THREE.CanvasTexture;
-  craniumMap: THREE.CanvasTexture;
-  abdomenMap: THREE.CanvasTexture;
-  eyeMap: THREE.CanvasTexture;
-  eyeBump?: THREE.CanvasTexture;
-  tegmenMap: THREE.CanvasTexture;
-  tegmenBump?: THREE.CanvasTexture;
-  femurMap: THREE.CanvasTexture;
-  femurBump?: THREE.CanvasTexture;
-  tibiaMap: THREE.CanvasTexture;
+  chitinBump?: THREE.Texture;
+  chitinRoughness?: THREE.Texture;
+  pronotumMap: THREE.Texture;
+  craniumMap: THREE.Texture;
+  abdomenMap: THREE.Texture;
+  eyeMap: THREE.Texture;
+  eyeBump?: THREE.Texture;
+  tegmenMap: THREE.Texture;
+  tegmenBump?: THREE.Texture;
+  femurMap: THREE.Texture;
+  femurBump?: THREE.Texture;
+  tibiaMap: THREE.Texture;
 }
 
 interface ExtraHardSharedBumpMaps {
-  chitinBump: THREE.CanvasTexture;
-  chitinRoughness: THREE.CanvasTexture;
-  eyeBump: THREE.CanvasTexture;
+  chitinBump: THREE.Texture;
+  chitinRoughness: THREE.Texture;
+  eyeBump: THREE.Texture;
 }
 
 const textureCache = new Map<string, GrasshopperTextureSet>();
@@ -152,17 +153,8 @@ function getSharedExtraHardBumpMaps(maxAnisotropy: number): ExtraHardSharedBumpM
   if (sharedBumpCache) return sharedBumpCache;
   const rand = mulberry32(99173);
 
-  const prepDataTex = (canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1) => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.NoColorSpace;
-    tex.anisotropy = maxAnisotropy;
-    if (repeatX > 1 || repeatY > 1) {
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(repeatX, repeatY);
-    }
-    return tex;
-  };
+  const prepDataTex = (canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1) =>
+    createTextureFromCanvas(canvas, THREE.NoColorSpace, maxAnisotropy, repeatX, repeatY);
 
   // Shared chitin bump & roughness (128x128)
   const chitinBumpCanvas = document.createElement('canvas');
@@ -260,35 +252,13 @@ export function getGrasshopperTextures(
   const pal = MORPH_PALETTES[idx];
   const rand = mulberry32(104729 + idx * 7919);
 
-  const prepColorTex = (canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1) => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = maxAnisotropy;
-    if (repeatX > 1 || repeatY > 1) {
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(repeatX, repeatY);
-    }
-    return tex;
-  };
+  const prepColorTex = (canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1) =>
+    createTextureFromCanvas(canvas, THREE.SRGBColorSpace, maxAnisotropy, repeatX, repeatY);
 
-  const prepDataTex = (canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1) => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.NoColorSpace;
-    tex.anisotropy = maxAnisotropy;
-    if (repeatX > 1 || repeatY > 1) {
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(repeatX, repeatY);
-    }
-    return tex;
-  };
+  const prepDataTex = (canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1) =>
+    createTextureFromCanvas(canvas, THREE.NoColorSpace, maxAnisotropy, repeatX, repeatY);
 
-  const isMobile =
-    typeof window !== 'undefined' &&
-    (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
-      (window.matchMedia?.('(pointer: coarse)').matches && window.innerWidth <= 1024));
-  const texScale = includeBump ? (isMobile ? 0.25 : 0.5) : isMobile ? 0.125 : 0.25;
+  const texScale = includeBump ? (IS_MOBILE_DEVICE ? 0.25 : 0.5) : IS_MOBILE_DEVICE ? 0.125 : 0.25;
   const createScaledCanvas = (w: number, h: number, scale = texScale) => {
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(32, Math.round(w * scale));
