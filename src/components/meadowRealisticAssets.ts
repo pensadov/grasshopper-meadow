@@ -24,9 +24,8 @@ export interface MeadowTextures {
 export function createMeadowTextures(lowMem = false): MeadowTextures {
   const rng = mulberry32(42071);
 
-  // 1. Ground Loam / Moss / Turf Albedo & Bump
+  // 1. Fine seamless meadow turf & thatch micro-texture (no high-contrast blotches that reveal tiling)
   const gSize = 512;
-  const gScale = 1;
   const gColorCanvas = document.createElement('canvas');
   gColorCanvas.width = gSize;
   gColorCanvas.height = gSize;
@@ -37,35 +36,30 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
   gBumpCanvas.height = gSize;
   const gbCtx = gBumpCanvas.getContext('2d')!;
 
-  // Rich sunlit meadow turf + soft moss base (kept bright since terrain vertex colors also tint it)
-  gCtx.fillStyle = '#8fb359';
+  // Sunlit organic meadow turf base
+  gCtx.fillStyle = '#87ab52';
   gCtx.fillRect(0, 0, gSize, gSize);
-  gbCtx.fillStyle = '#787878';
+  gbCtx.fillStyle = '#808080';
   gbCtx.fillRect(0, 0, gSize, gSize);
 
-  const soilPatches = [
-    'rgba(150, 138, 98, 0.30)',  // warm light loam
-    'rgba(116, 158, 66, 0.34)',  // fresh moss
-    'rgba(166, 198, 96, 0.32)',  // sun-warmed turf
-    'rgba(130, 118, 86, 0.24)',  // soft soil
-    'rgba(192, 186, 114, 0.26)', // sunlit dry thatch
+  // Very subtle, large, low-contrast turf tone washes (no dark circular spots)
+  const softWashes = [
+    'rgba(154, 184, 88, 0.08)',  // warm sunlit grass
+    'rgba(116, 152, 64, 0.08)',  // lush green turf
+    'rgba(168, 174, 102, 0.07)', // dry meadow straw
+    'rgba(128, 134, 84, 0.06)',  // soft soil undertone
   ];
-
-  // Soft blotches with tile-wrap stamping
-  const blotchCount = lowMem ? 260 : 420;
-  for (let i = 0; i < blotchCount; i++) {
+  const washCount = lowMem ? 55 : 90;
+  for (let i = 0; i < washCount; i++) {
     const x = rng() * gSize;
     const y = rng() * gSize;
-    const r = (10 + rng() * 34) * gScale;
-    const col = soilPatches[Math.floor(rng() * soilPatches.length)];
-    const bumpVal = Math.floor(85 + rng() * 90);
-
+    const r = 48 + rng() * 72;
+    const col = softWashes[Math.floor(rng() * softWashes.length)];
     for (let ox = -1; ox <= 1; ox++) {
       for (let oy = -1; oy <= 1; oy++) {
         const px = x + ox * gSize;
         const py = y + oy * gSize;
         if (px + r < 0 || px - r > gSize || py + r < 0 || py - r > gSize) continue;
-
         const grad = gCtx.createRadialGradient(px, py, 0, px, py, r);
         grad.addColorStop(0, col);
         grad.addColorStop(1, 'rgba(0,0,0,0)');
@@ -73,41 +67,73 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
         gCtx.beginPath();
         gCtx.arc(px, py, r, 0, Math.PI * 2);
         gCtx.fill();
-
-        const bGrad = gbCtx.createRadialGradient(px, py, 0, px, py, r);
-        bGrad.addColorStop(0, `rgba(${bumpVal},${bumpVal},${bumpVal},0.35)`);
-        bGrad.addColorStop(1, 'rgba(128,128,128,0)');
-        gbCtx.fillStyle = bGrad;
-        gbCtx.beginPath();
-        gbCtx.arc(px, py, r, 0, Math.PI * 2);
-        gbCtx.fill();
       }
     }
   }
 
-  // Fine thatch fibers, soil grit & clover specks
-  const fiberCount = lowMem ? 1800 : 3600;
+  // Dense criss-crossing micro grass blades, thatch strands & fine clover/soil grain (tile-wrapped)
+  const fiberCount = lowMem ? 3400 : 6200;
   for (let i = 0; i < fiberCount; i++) {
     const x = rng() * gSize;
     const y = rng() * gSize;
-    const len = (2 + rng() * 7) * gScale;
+    const len = 4 + rng() * 11;
     const ang = rng() * Math.PI * 2;
+    const dx = Math.cos(ang) * len;
+    const dy = Math.sin(ang) * len;
     const tone = rng();
     gCtx.strokeStyle =
-      tone < 0.25
-        ? 'rgba(196, 186, 118, 0.38)'
-        : tone < 0.65
-        ? 'rgba(128, 172, 68, 0.40)'
-        : 'rgba(116, 102, 72, 0.30)';
-    gCtx.lineWidth = (0.8 + rng() * 1.2) * gScale;
-    gCtx.beginPath();
-    gCtx.moveTo(x, y);
-    gCtx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
-    gCtx.stroke();
+      tone < 0.22
+        ? 'rgba(188, 198, 114, 0.34)' // sunlit blade tip / dry straw
+        : tone < 0.56
+        ? 'rgba(116, 158, 56, 0.36)'  // mid green grass
+        : tone < 0.84
+        ? 'rgba(148, 184, 74, 0.34)'  // bright spring blade
+        : 'rgba(98, 112, 62, 0.28)';  // shaded root / humus
+    gCtx.lineWidth = 0.75 + rng() * 1.15;
 
-    const bv = Math.floor(60 + rng() * 145);
-    gbCtx.fillStyle = `rgba(${bv},${bv},${bv},0.4)`;
+    // Wrap strokes that cross tile borders for seamless tiling
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const sx = x + ox * gSize;
+        const sy = y + oy * gSize;
+        const ex = sx + dx;
+        const ey = sy + dy;
+        if (
+          Math.max(sx, ex) < 0 ||
+          Math.min(sx, ex) > gSize ||
+          Math.max(sy, ey) < 0 ||
+          Math.min(sy, ey) > gSize
+        ) {
+          continue;
+        }
+        gCtx.beginPath();
+        gCtx.moveTo(sx, sy);
+        gCtx.lineTo(ex, ey);
+        gCtx.stroke();
+      }
+    }
+
+    const bv = Math.floor(88 + rng() * 90);
+    gbCtx.fillStyle = `rgba(${bv},${bv},${bv},0.35)`;
     gbCtx.fillRect(x, y, 2, 2);
+  }
+
+  // Subtle fine organic soil/clover specks
+  const speckCount = lowMem ? 700 : 1400;
+  for (let i = 0; i < speckCount; i++) {
+    const x = rng() * gSize;
+    const y = rng() * gSize;
+    const r = 0.8 + rng() * 1.8;
+    const t = rng();
+    gCtx.fillStyle =
+      t < 0.45
+        ? 'rgba(164, 194, 88, 0.28)'
+        : t < 0.8
+        ? 'rgba(104, 136, 54, 0.25)'
+        : 'rgba(136, 124, 84, 0.22)';
+    gCtx.beginPath();
+    gCtx.arc(x, y, r, 0, Math.PI * 2);
+    gCtx.fill();
   }
 
   const groundColor = createTextureFromCanvas(
@@ -191,83 +217,102 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
 }
 
 /**
- * Curved, V-creased, 5-segment tapered grass blade with vertex color shading
- * from shaded root (y=0) to sunlit tip (y=1).
+ * Organic 5-blade arched meadow grass tuft (merged into 1 BufferGeometry so each
+ * InstancedMesh instance renders a lush natural clump instead of a single needle).
  */
 export function createGrassBladeGeometry(): THREE.BufferGeometry {
+  const rng = mulberry32(7331);
   const segments = 2;
-  const baseWidth = 0.056;
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
+  const parts: THREE.BufferGeometry[] = [];
 
-  const rootColor = new THREE.Color('#8fa86b');
-  const midColor = new THREE.Color('#cfe0a8');
-  const tipColor = new THREE.Color('#f4fad8');
+  const rootColor = new THREE.Color('#7c9c50');
+  const midColor = new THREE.Color('#c4da88');
+  const tipColor = new THREE.Color('#f2f8cc');
   const tmpColor = new THREE.Color();
 
-  for (let i = 0; i <= segments; i++) {
-    const t = i / segments;
-    const y = t;
-    // Gentle forward botanical arch
-    const zCurve = Math.pow(t, 1.85) * 0.22;
-    // Smooth taper to pointed tip
-    const halfW = baseWidth * 0.5 * Math.pow(1 - t, 0.72);
-    // Subtle central rib crease for light catch
-    const creaseZ = 0.008 * (1 - t);
+  const bladeSpecs = [
+    { ang: 0.1, dist: 0.02, h: 1.08, w: 0.095, arch: 0.28, tint: 1.02 },
+    { ang: 1.32, dist: 0.075, h: 0.92, w: 0.088, arch: 0.34, tint: 0.96 },
+    { ang: 2.55, dist: 0.085, h: 0.84, w: 0.085, arch: 0.38, tint: 1.05 },
+    { ang: 3.82, dist: 0.07, h: 0.98, w: 0.09, arch: 0.31, tint: 0.93 },
+    { ang: 5.08, dist: 0.08, h: 0.76, w: 0.082, arch: 0.42, tint: 1.0 },
+  ];
 
-    if (t < 0.5) {
-      tmpColor.lerpColors(rootColor, midColor, t * 2);
-    } else {
-      tmpColor.lerpColors(midColor, tipColor, (t - 0.5) * 2);
+  for (const spec of bladeSpecs) {
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    const baseWidth = spec.w;
+    const hScale = spec.h;
+    const archScale = spec.arch;
+    const jitter = (rng() - 0.5) * 0.08;
+
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const y = t * hScale;
+      const zCurve = Math.pow(t, 1.8) * archScale;
+      const halfW = baseWidth * 0.5 * Math.pow(1 - t, 0.72);
+      const creaseZ = 0.011 * (1 - t);
+
+      if (t < 0.5) {
+        tmpColor.lerpColors(rootColor, midColor, t * 2);
+      } else {
+        tmpColor.lerpColors(midColor, tipColor, (t - 0.5) * 2);
+      }
+      const tr = Math.min(1, tmpColor.r * spec.tint);
+      const tg = Math.min(1, tmpColor.g * spec.tint);
+      const tb = Math.min(1, tmpColor.b * spec.tint);
+
+      if (i === segments) {
+        positions.push(0, y, zCurve);
+        colors.push(tr, tg, tb);
+        uvs.push(0.5, t);
+      } else {
+        positions.push(-halfW, y, zCurve);
+        colors.push(tr * 0.93, tg * 0.93, tb * 0.93);
+        uvs.push(0, t);
+
+        positions.push(0, y, zCurve + creaseZ);
+        colors.push(Math.min(1, tr * 1.06), Math.min(1, tg * 1.06), Math.min(1, tb * 1.06));
+        uvs.push(0.5, t);
+
+        positions.push(halfW, y, zCurve);
+        colors.push(tr * 0.93, tg * 0.93, tb * 0.93);
+        uvs.push(1, t);
+      }
     }
 
-    if (i === segments) {
-      // Single tip vertex
-      positions.push(0, y, zCurve);
-      colors.push(tmpColor.r, tmpColor.g, tmpColor.b);
-      uvs.push(0.5, t);
-    } else {
-      // Left, Center-rib, Right vertices across blade width
-      positions.push(-halfW, y, zCurve);
-      colors.push(tmpColor.r * 0.94, tmpColor.g * 0.94, tmpColor.b * 0.94);
-      uvs.push(0, t);
-
-      positions.push(0, y, zCurve + creaseZ);
-      colors.push(tmpColor.r * 1.05, tmpColor.g * 1.05, tmpColor.b * 1.05);
-      uvs.push(0.5, t);
-
-      positions.push(halfW, y, zCurve);
-      colors.push(tmpColor.r * 0.94, tmpColor.g * 0.94, tmpColor.b * 0.94);
-      uvs.push(1, t);
+    for (let i = 0; i < segments - 1; i++) {
+      const row = i * 3;
+      const nextRow = (i + 1) * 3;
+      indices.push(row + 0, row + 1, nextRow + 0);
+      indices.push(row + 1, nextRow + 1, nextRow + 0);
+      indices.push(row + 1, row + 2, nextRow + 1);
+      indices.push(row + 2, nextRow + 2, nextRow + 1);
     }
+
+    const lastRow = (segments - 1) * 3;
+    const tipIdx = segments * 3;
+    indices.push(lastRow + 0, lastRow + 1, tipIdx);
+    indices.push(lastRow + 1, lastRow + 2, tipIdx);
+
+    const blade = new THREE.BufferGeometry();
+    blade.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    blade.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    blade.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    blade.setIndex(indices);
+    blade.rotateX(0.08 + jitter);
+    blade.rotateY(spec.ang);
+    blade.translate(Math.cos(spec.ang) * spec.dist, 0, Math.sin(spec.ang) * spec.dist);
+    parts.push(blade);
   }
 
-  for (let i = 0; i < segments - 1; i++) {
-    const row = i * 3;
-    const nextRow = (i + 1) * 3;
-    // Left half quad
-    indices.push(row + 0, row + 1, nextRow + 0);
-    indices.push(row + 1, nextRow + 1, nextRow + 0);
-    // Right half quad
-    indices.push(row + 1, row + 2, nextRow + 1);
-    indices.push(row + 2, nextRow + 2, nextRow + 1);
-  }
-
-  // Final tip triangles
-  const lastRow = (segments - 1) * 3;
-  const tipIdx = segments * 3;
-  indices.push(lastRow + 0, lastRow + 1, tipIdx);
-  indices.push(lastRow + 1, lastRow + 2, tipIdx);
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  merged.computeVertexNormals();
+  return merged;
 }
 
 /**
@@ -646,6 +691,68 @@ export function applyMeadowWind(
         float sway = (gustWave + microFlutter) * uWindStrength * windH;
         transformed.x += sway;
         transformed.z += sway * 0.55;`
+      );
+  };
+  material.needsUpdate = true;
+}
+
+/**
+ * Eliminates ground texture tiling by blending three rotated, incommensurate UV scales
+ * of the terrain map and layering subtle aperiodic world-space meadow color drifts.
+ */
+export function applyAntiTileTerrain(material: THREE.MeshStandardMaterial): void {
+  material.customProgramCacheKey = () => 'meadow-terrain-antitile-v1';
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vTerrainWorldPos;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vTerrainWorldPos;
+        float meadowWave(vec2 p) {
+          float n = sin(p.x * 0.085 + 0.4) * cos(p.y * 0.078 - 0.6);
+          n += 0.55 * sin((p.x * 0.13 - p.y * 0.11) + 1.7);
+          n += 0.35 * cos((p.x * 0.042 + p.y * 0.053) - 2.1);
+          n += 0.25 * sin((p.x * 0.27 + p.y * 0.21) + 0.9);
+          return clamp(n * 0.25 + 0.5, 0.0, 1.0);
+        }`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          vec2 uvA = vMapUv;
+          vec2 uvB = mat2(0.80, -0.60, 0.60, 0.80) * (vMapUv * 0.43) + vec2(0.37, 0.71);
+          vec2 uvC = mat2(-0.54, -0.84, 0.84, -0.54) * (vMapUv * 0.19) + vec2(0.19, 0.53);
+
+          vec4 texA = texture2D(map, uvA);
+          vec4 texB = texture2D(map, uvB);
+          vec4 texC = texture2D(map, uvC);
+
+          float m1 = meadowWave(vTerrainWorldPos.xz);
+          float m2 = meadowWave(vTerrainWorldPos.xz * 0.55 + vec2(37.4, -21.8));
+          vec4 sampledDiffuseColor = mix(mix(texA, texB, smoothstep(0.22, 0.78, m1)), texC, 0.32 + 0.22 * m2);
+
+          // Subtle organic world-space meadow tone shifts (sunlit golden grass vs lush clover hollows)
+          vec3 lushTint = vec3(0.88, 1.04, 0.84);
+          vec3 warmTint = vec3(1.10, 1.03, 0.82);
+          vec3 earthTint = vec3(0.96, 0.94, 0.80);
+          vec3 macroTint = mix(lushTint, warmTint, smoothstep(0.2, 0.8, m1));
+          macroTint = mix(macroTint, earthTint, smoothstep(0.62, 0.92, m2) * 0.45);
+          sampledDiffuseColor.rgb *= macroTint;
+
+          diffuseColor *= sampledDiffuseColor;
+        #endif`
       );
   };
   material.needsUpdate = true;
