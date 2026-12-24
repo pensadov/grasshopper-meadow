@@ -76,7 +76,7 @@ function createLayerData(count: number, patchSize: number): StreamingLayerData {
 }
 
 export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
-  ({ shadeSpots = [], paused = false, playerFocusRef, timeOfDay = 'afternoon' }) => {
+  ({ shadeSpots = [], paused = false, playerFocusRef, timeOfDay = 'golden' }) => {
     const { scene } = useThree();
 
     const grassRef = useRef<THREE.InstancedMesh>(null);
@@ -857,7 +857,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         {!paused && (
           <>
             <MeadowSky paused={paused} timeOfDay={timeOfDay} />
-            <fog ref={fogRef} attach="fog" args={[TIME_OF_DAY_PRESETS.afternoon.fogColor, 145, 420]} />
+            <fog ref={fogRef} attach="fog" args={[TIME_OF_DAY_PRESETS.golden.fogColor, 145, 420]} />
           </>
         )}
 
