@@ -3,6 +3,7 @@ import { useThree, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { getTerrainHeight, getTerrainNormal, WORLD_TERRAIN_SIZE } from './terrainUtils';
 import { IS_MOBILE_DEVICE } from '../utils/device';
+import { TimeOfDay, TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
 import { MeadowSky } from './MeadowSky';
 import {
   mulberry32,
@@ -24,6 +25,7 @@ interface MeadowRealisticProps {
   shadeSpots?: { pos: number[]; radius: number; type: string }[];
   paused?: boolean;
   playerFocusRef?: React.MutableRefObject<THREE.Vector3>;
+  timeOfDay?: TimeOfDay;
 }
 
 const GRASS_COUNT = IS_MOBILE_DEVICE ? 2600 : 6800;
@@ -74,7 +76,7 @@ function createLayerData(count: number, patchSize: number): StreamingLayerData {
 }
 
 export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
-  ({ shadeSpots = [], paused = false, playerFocusRef }) => {
+  ({ shadeSpots = [], paused = false, playerFocusRef, timeOfDay = 'afternoon' }) => {
     const { scene } = useThree();
 
     const grassRef = useRef<THREE.InstancedMesh>(null);
@@ -99,9 +101,25 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
     const coniferFoliageRef = useRef<THREE.InstancedMesh>(null);
 
     const sunLightRef = useRef<THREE.DirectionalLight>(null);
+    const hemiLightRef = useRef<THREE.HemisphereLight>(null);
+    const fogRef = useRef<THREE.Fog>(null);
     const sunTargetObj = useMemo(() => new THREE.Object3D(), []);
     const lastStreamCenterRef = useRef({ x: 0, z: 0 });
     const lastLightCenterRef = useRef({ x: 0, z: 0 });
+    const currentSunOffsetRef = useRef(new THREE.Vector3(...TIME_OF_DAY_PRESETS[timeOfDay].sunOffset));
+
+    const lightTargets = useMemo(() => {
+      const p = TIME_OF_DAY_PRESETS[timeOfDay];
+      return {
+        sunOffset: new THREE.Vector3(...p.sunOffset),
+        sunColor: new THREE.Color(p.sunColor),
+        sunIntensity: p.sunIntensity,
+        hemiSky: new THREE.Color(p.hemiSky),
+        hemiGround: new THREE.Color(p.hemiGround),
+        hemiIntensity: p.hemiIntensity,
+        fogColor: new THREE.Color(p.fogColor),
+      };
+    }, [timeOfDay]);
 
     // Reusable scratch objects for zero-GC streaming updates
     const scratch = useMemo(
@@ -756,7 +774,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
     };
 
     // Animate gentle meadow breeze + stream foliage & sun shadow frustum around player
-    useFrame((state) => {
+    useFrame((state, delta) => {
       if (paused) return;
       windUniforms.uTime.value = state.clock.getElapsedTime();
 
@@ -788,20 +806,49 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         streamLayer(l.leaf, px, pz, [leafRef.current]);
       }
 
+      // Smoothly transition sun angle, light colors, and fog for time of day
+      const dt = Math.min(delta, 0.1);
+      const blend = 1 - Math.exp(-3.2 * dt);
+      currentSunOffsetRef.current.lerp(lightTargets.sunOffset, blend);
+
+      if (hemiLightRef.current) {
+        hemiLightRef.current.color.lerp(lightTargets.hemiSky, blend);
+        hemiLightRef.current.groundColor.lerp(lightTargets.hemiGround, blend);
+        hemiLightRef.current.intensity = THREE.MathUtils.lerp(
+          hemiLightRef.current.intensity,
+          lightTargets.hemiIntensity,
+          blend
+        );
+      }
+      if (fogRef.current) {
+        fogRef.current.color.lerp(lightTargets.fogColor, blend);
+      }
+
       // Keep directional sun shadow frustum centered near player as they cross hills
       if (sunLightRef.current) {
+        sunLightRef.current.color.lerp(lightTargets.sunColor, blend);
+        sunLightRef.current.intensity = THREE.MathUtils.lerp(
+          sunLightRef.current.intensity,
+          lightTargets.sunIntensity,
+          blend
+        );
+
         const ldx = px - lastLightCenterRef.current.x;
         const ldz = pz - lastLightCenterRef.current.z;
         if (ldx * ldx + ldz * ldz > 16) {
-          const sx = Math.round(px / 4) * 4;
-          const sz = Math.round(pz / 4) * 4;
-          const sy = getTerrainHeight(sx, sz, 'realistic');
-          lastLightCenterRef.current.x = sx;
-          lastLightCenterRef.current.z = sz;
-          sunLightRef.current.position.set(sx + 34, sy + 32, sz + 20);
-          sunTargetObj.position.set(sx, sy, sz);
-          sunTargetObj.updateMatrixWorld();
+          lastLightCenterRef.current.x = Math.round(px / 4) * 4;
+          lastLightCenterRef.current.z = Math.round(pz / 4) * 4;
         }
+        const sx = lastLightCenterRef.current.x;
+        const sz = lastLightCenterRef.current.z;
+        const sy = getTerrainHeight(sx, sz, 'realistic');
+        sunLightRef.current.position.set(
+          sx + currentSunOffsetRef.current.x,
+          sy + currentSunOffsetRef.current.y,
+          sz + currentSunOffsetRef.current.z
+        );
+        sunTargetObj.position.set(sx, sy, sz);
+        sunTargetObj.updateMatrixWorld();
       }
     });
 
@@ -809,8 +856,8 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       <>
         {!paused && (
           <>
-            <MeadowSky paused={paused} sunDirection={[32, 22, 18]} />
-            <fog attach="fog" args={['#cfe6fb', 145, 420]} />
+            <MeadowSky paused={paused} timeOfDay={timeOfDay} />
+            <fog ref={fogRef} attach="fog" args={[TIME_OF_DAY_PRESETS.afternoon.fogColor, 145, 420]} />
           </>
         )}
 
@@ -981,7 +1028,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         {!paused && (
           <>
             <primitive object={sunTargetObj} />
-            <hemisphereLight args={['#e0f2fe', '#769e38', 1.15]} />
+            <hemisphereLight ref={hemiLightRef} args={['#e0f2fe', '#769e38', 1.15]} />
             <directionalLight
               ref={sunLightRef}
               target={sunTargetObj}

@@ -27,6 +27,7 @@ interface GrasshopperProps {
   playerFocusRef?: React.MutableRefObject<THREE.Vector3>;
   playerMoveDirRef?: React.MutableRefObject<THREE.Vector3>;
   isFollowed?: boolean;
+  onJumpSound?: (distanceToPlayer: number, isFlight: boolean) => void;
 }
 
 type BehaviorState = 'IDLE' | 'JUMPING' | 'TURNING';
@@ -45,7 +46,8 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
   paused = false,
   playerFocusRef,
   playerMoveDirRef,
-  isFollowed = false
+  isFollowed = false,
+  onJumpSound
 }) => {
   const fallbackHardVariant = useMemo<'extra-hard' | 'ultra-hard'>(
     () => (Math.random() < 0.5 ? 'extra-hard' : 'ultra-hard'),
@@ -57,6 +59,8 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
   envModeRef.current = envMode;
   const isFollowedRef = useRef<boolean>(isFollowed);
   isFollowedRef.current = isFollowed;
+  const onJumpSoundRef = useRef(onJumpSound);
+  onJumpSoundRef.current = onJumpSound;
 
   const groupRef = useRef<THREE.Group>(null);
   const rightLegRef = useRef<THREE.Group>(null);
@@ -253,6 +257,14 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
     setBehavior('JUMPING');
     isJumpPending.current = false;
     jumpStartTime.current = lastFrameTime.current;
+
+    if (onJumpSoundRef.current) {
+      const distToPlayer = Math.hypot(
+        initialPos.current.x - centerX,
+        initialPos.current.z - centerZ
+      );
+      onJumpSoundRef.current(distToPlayer, triggerFlight);
+    }
   };
 
   useEffect(() => {
