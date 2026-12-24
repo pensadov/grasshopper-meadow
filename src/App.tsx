@@ -11,14 +11,18 @@ import * as THREE from 'three';
 import { Grasshopper } from './components/Grasshopper';
 import { Meadow } from './components/Meadow';
 import { MeadowRealistic } from './components/Meadow_realistic';
+import { MeadowWildlife } from './components/MeadowWildlife';
 import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/AnalyzeMode';
 import { EnvironmentMode, getTerrainHeight, WORLD_WALK_BOUND } from './components/terrainUtils';
 import { mulberry32 } from './components/meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from './utils/device';
+import { TimeOfDay, TIME_OF_DAY_ORDER, TIME_OF_DAY_PRESETS } from './utils/atmosphere';
+import { MeadowAudioEngine } from './utils/meadowAudio';
 import { 
   ZoomIn, ZoomOut, RotateCcw, Bug, Zap, ZapOff, Leaf, Eye,
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses, Flame, Trees, Box,
-  ChevronUp, ChevronDown, LocateFixed, Shuffle, Move, Microscope
+  ChevronUp, ChevronDown, LocateFixed, Shuffle, Move, Microscope,
+  Volume2, VolumeX, Sun, Sunrise, Sunset, Moon
 } from 'lucide-react';
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
@@ -377,12 +381,24 @@ export default function App() {
     urlParams?.get('mode') === 'easy' ? 'easy' : 'hard';
   const initialEnv: EnvironmentMode =
     urlParams?.get('env') === 'basic' ? 'basic' : 'realistic';
+  const rawTimeParam = urlParams?.get('time');
+  const initialTimeOfDay: TimeOfDay =
+    rawTimeParam === 'morning' ||
+    rawTimeParam === 'afternoon' ||
+    rawTimeParam === 'golden' ||
+    rawTimeParam === 'dusk'
+      ? rawTimeParam
+      : 'afternoon';
 
   const [bugCount, setBugCount] = useState(12);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
   const [zoomDistance, setZoomDistance] = useState(64);
   const [mode, setMode] = useState<'easy' | 'hard'>(initialMode);
   const [envMode, setEnvMode] = useState<EnvironmentMode>(initialEnv);
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(initialTimeOfDay);
+  const [audioEnabled, setAudioEnabled] = useState(false);
+  const [audioVolume, setAudioVolume] = useState(0.45);
+  const [jumpSfxEnabled, setJumpSfxEnabled] = useState(true);
   const [controlsCollapsed, setControlsCollapsed] = useState(true);
   const [contextLost, setContextLost] = useState(false);
   const [glError, setGlError] = useState<string | null>(null);
@@ -413,6 +429,55 @@ export default function App() {
   const positionsRef = useRef<Map<number, THREE.Vector3>>(new Map());
   const playerFocusRef = useRef(new THREE.Vector3(0, 0.25, 0));
   const playerMoveDirRef = useRef(new THREE.Vector3(0, 0, -1));
+  const audioEngineRef = useRef<MeadowAudioEngine | null>(null);
+
+  const getAudioEngine = useCallback(() => {
+    if (!audioEngineRef.current) {
+      audioEngineRef.current = new MeadowAudioEngine();
+    }
+    return audioEngineRef.current;
+  }, []);
+
+  const toggleAudio = useCallback(() => {
+    setAudioEnabled((prev) => {
+      const next = !prev;
+      const engine = getAudioEngine();
+      engine.setTimeOfDay(timeOfDay);
+      engine.setVolume(audioVolume);
+      engine.setJumpSfxEnabled(jumpSfxEnabled);
+      engine.setEnabled(next && !analyzeMode);
+      return next;
+    });
+  }, [getAudioEngine, timeOfDay, audioVolume, jumpSfxEnabled, analyzeMode]);
+
+  useEffect(() => {
+    const engine = audioEngineRef.current;
+    if (!engine) return;
+    engine.setEnabled(audioEnabled && !analyzeMode);
+  }, [audioEnabled, analyzeMode]);
+
+  useEffect(() => {
+    audioEngineRef.current?.setVolume(audioVolume);
+  }, [audioVolume]);
+
+  useEffect(() => {
+    audioEngineRef.current?.setJumpSfxEnabled(jumpSfxEnabled);
+  }, [jumpSfxEnabled]);
+
+  useEffect(() => {
+    audioEngineRef.current?.setTimeOfDay(timeOfDay);
+  }, [timeOfDay]);
+
+  useEffect(() => {
+    return () => {
+      audioEngineRef.current?.dispose();
+      audioEngineRef.current = null;
+    };
+  }, []);
+
+  const handleJumpSound = useCallback((distanceToPlayer: number, isFlight: boolean) => {
+    audioEngineRef.current?.playJumpSound(distanceToPlayer, isFlight);
+  }, []);
   
   // Shared interaction & camera glide refs
   const isInteractingRef = useRef(false);
@@ -760,7 +825,7 @@ export default function App() {
         dpr={[1, 1.5]}
         gl={createRenderer}
       >
-        <color attach="background" args={[analyzeMode ? '#e9eee4' : '#dbeafe']} />
+        <color attach="background" args={[analyzeMode ? '#e9eee4' : TIME_OF_DAY_PRESETS[timeOfDay].backgroundColor]} />
         <FirstFrameWatcher onFirstFrame={handleFirstFrame} />
         <XR store={store}>
           {!analyzeMode ? (
@@ -818,10 +883,26 @@ export default function App() {
           <group visible={!analyzeMode}>
             <Suspense fallback={null}>
               {envMode === 'basic' ? (
-                <Meadow shadeSpots={SHADE_SPOTS} paused={analyzeMode} playerFocusRef={playerFocusRef} />
+                <Meadow
+                  shadeSpots={SHADE_SPOTS}
+                  paused={analyzeMode}
+                  playerFocusRef={playerFocusRef}
+                  timeOfDay={timeOfDay}
+                />
               ) : (
-                <MeadowRealistic shadeSpots={SHADE_SPOTS} paused={analyzeMode} playerFocusRef={playerFocusRef} />
+                <MeadowRealistic
+                  shadeSpots={SHADE_SPOTS}
+                  paused={analyzeMode}
+                  playerFocusRef={playerFocusRef}
+                  timeOfDay={timeOfDay}
+                />
               )}
+              <MeadowWildlife
+                envMode={envMode}
+                timeOfDay={timeOfDay}
+                playerFocusRef={playerFocusRef}
+                paused={analyzeMode}
+              />
               {visibleGrasshoppers.map((gh) => (
                 <Grasshopper 
                   key={gh.id}
@@ -839,6 +920,7 @@ export default function App() {
                   playerFocusRef={playerFocusRef}
                   playerMoveDirRef={playerMoveDirRef}
                   isFollowed={followMode && followedBugId === gh.id}
+                  onJumpSound={handleJumpSound}
                 />
               ))}
               {/* Standard shadows from directional light are used instead of ContactShadows for better stability */}
@@ -862,16 +944,28 @@ export default function App() {
       {/* UI Overlay */}
       <div className="absolute top-0 left-0 w-full h-full p-6 pointer-events-none">
         {/* Top Left Controls */}
-        <div className="absolute top-6 left-6 pointer-events-auto flex flex-col gap-4">
+        <div className="absolute top-6 left-6 pointer-events-auto flex flex-row items-start gap-2.5">
           <div 
-            className="bg-white/80 backdrop-blur-md p-3 rounded-2xl shadow-xl border border-white/50 flex flex-col gap-3 min-w-[200px]"
+            className="bg-white/80 backdrop-blur-md p-3 rounded-2xl shadow-xl border border-white/50 flex flex-col gap-2.5 min-w-[216px] max-h-[calc(100dvh-6.5rem)] overflow-y-auto"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <Bug className="text-lime-600 w-4 h-4" />
-                <h1 className="text-xs font-bold text-slate-800 uppercase tracking-tight">Meadow Calm</h1>
+                <Bug className="text-lime-600 w-4 h-4 shrink-0" />
+                <h1 className="text-xs font-bold text-slate-800 uppercase tracking-tight whitespace-nowrap">Meadow Calm</h1>
               </div>
               <div className="flex items-center gap-1">
+                <button
+                  onClick={toggleAudio}
+                  className={`p-1.5 rounded-lg transition-colors ${
+                    audioEnabled
+                      ? 'bg-lime-100 text-lime-700 hover:bg-lime-200'
+                      : 'hover:bg-slate-100 text-slate-400'
+                  }`}
+                  title={audioEnabled ? "Mute Meadow Audio" : "Play Ambient Meadow Audio"}
+                  aria-label={audioEnabled ? "Mute Meadow Audio" : "Play Ambient Meadow Audio"}
+                >
+                  {audioEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                </button>
                 <button 
                   onClick={() => window.location.reload()}
                   className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 transition-colors"
@@ -920,6 +1014,101 @@ export default function App() {
                   >
                     {jumpingEnabled ? <Zap size={16} /> : <ZapOff size={16} />}
                   </button>
+                </div>
+
+                {/* Time of Day Selector */}
+                <div className="flex flex-col gap-1.5 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Time of Day</span>
+                    <span className="text-[9px] font-bold uppercase text-amber-600">
+                      {TIME_OF_DAY_PRESETS[timeOfDay].label}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {TIME_OF_DAY_ORDER.map((tod) => {
+                      const active = timeOfDay === tod;
+                      const Icon =
+                        tod === 'morning'
+                          ? Sunrise
+                          : tod === 'afternoon'
+                          ? Sun
+                          : tod === 'golden'
+                          ? Sunset
+                          : Moon;
+                      const activeClass =
+                        tod === 'dusk'
+                          ? 'bg-indigo-100 text-indigo-800 border-indigo-300'
+                          : tod === 'golden'
+                          ? 'bg-amber-100 text-amber-800 border-amber-300'
+                          : 'bg-sky-100 text-sky-800 border-sky-300';
+                      return (
+                        <button
+                          key={tod}
+                          onClick={() => setTimeOfDay(tod)}
+                          className={`flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg transition-all border ${
+                            active
+                              ? `${activeClass} shadow-sm font-bold`
+                              : 'bg-white/60 text-slate-500 border-transparent hover:bg-slate-100'
+                          }`}
+                          title={TIME_OF_DAY_PRESETS[tod].label}
+                        >
+                          <Icon size={12} />
+                          <span className="text-[8px] uppercase tracking-wider leading-none">
+                            {tod === 'afternoon' ? 'Day' : TIME_OF_DAY_PRESETS[tod].label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Ambient Meadow Audio Controls */}
+                <div className="flex flex-col gap-1.5 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      onClick={toggleAudio}
+                      className={`flex items-center gap-1.5 py-1 px-2 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all border ${
+                        audioEnabled
+                          ? 'bg-lime-100 text-lime-800 border-lime-300 shadow-sm'
+                          : 'bg-white/70 text-slate-500 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {audioEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />}
+                      <span>{audioEnabled ? 'Audio On' : 'Audio Off'}</span>
+                    </button>
+                    <button
+                      onClick={() => setJumpSfxEnabled((v) => !v)}
+                      className={`py-1 px-2 rounded-lg text-[8px] font-bold uppercase tracking-wider transition-all border ${
+                        jumpSfxEnabled && audioEnabled
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                          : 'bg-white/60 text-slate-400 border-slate-200 hover:bg-slate-100'
+                      }`}
+                      title="Toggle soft grass rustle when grasshoppers jump"
+                    >
+                      Hop SFX {jumpSfxEnabled ? 'On' : 'Off'}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2 px-0.5">
+                    <span className="text-[8px] font-bold text-slate-400 uppercase tracking-wider">Vol</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.02"
+                      value={audioVolume}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        setAudioVolume(v);
+                        if (v > 0 && !audioEnabled) {
+                          toggleAudio();
+                        }
+                      }}
+                      className="flex-1 h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-lime-600"
+                    />
+                    <span className="text-[9px] font-bold text-slate-500 w-7 text-right">
+                      {Math.round(audioVolume * 100)}%
+                    </span>
+                  </div>
                 </div>
 
                 {/* Difficulty Mode Selector */}

@@ -4,10 +4,12 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mulberry32 } from './meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from '../utils/device';
+import { TimeOfDay, TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
 
 interface MeadowSkyProps {
   paused?: boolean;
   sunDirection?: [number, number, number];
+  timeOfDay?: TimeOfDay;
 }
 
 const CLOUD_COUNT = IS_MOBILE_DEVICE ? 20 : 38;
@@ -117,6 +119,15 @@ const SKY_VERTEX_SHADER = /* glsl */ `
 const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunDir;
   uniform float uTime;
+  uniform vec3 uZenithCol;
+  uniform vec3 uMidSkyCol;
+  uniform vec3 uHorizonCol;
+  uniform vec3 uBelowHorizonCol;
+  uniform vec3 uSunHazeCol;
+  uniform vec3 uSunDiscCol;
+  uniform vec3 uCloudLitCol;
+  uniform vec3 uCloudShadowCol;
+  uniform float uStarsAlpha;
   varying vec3 vLocalDir;
 
   float hash21(vec2 p) {
@@ -152,26 +163,31 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     vec3 dir = normalize(vLocalDir);
     float elev = clamp(dir.y, 0.0, 1.0);
 
-    // Rich afternoon sky gradient: cerulean zenith -> bright azure -> soft sunlit horizon
-    vec3 zenithCol = vec3(0.16, 0.45, 0.83);
-    vec3 midSkyCol = vec3(0.39, 0.69, 0.95);
-    vec3 horizonCol = vec3(0.81, 0.91, 0.99);
-    vec3 belowHorizonCol = vec3(0.75, 0.87, 0.95);
-
-    vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.28, elev));
-    sky = mix(sky, zenithCol, smoothstep(0.24, 0.85, elev));
+    vec3 sky = mix(uHorizonCol, uMidSkyCol, smoothstep(0.0, 0.28, elev));
+    sky = mix(sky, uZenithCol, smoothstep(0.24, 0.85, elev));
     if (dir.y < 0.0) {
-      sky = mix(horizonCol, belowHorizonCol, smoothstep(0.0, -0.18, dir.y));
+      sky = mix(uHorizonCol, uBelowHorizonCol, smoothstep(0.0, -0.18, dir.y));
     }
 
-    // Warm golden atmospheric glow around the sun + crisp solar disc
+    // Warm atmospheric glow around the sun + crisp solar disc
     vec3 sunDir = normalize(uSunDir);
     float sunDot = max(dot(dir, sunDir), 0.0);
-    float warmHaze = pow(sunDot, 5.0) * (1.0 - smoothstep(0.08, 0.68, elev));
-    sky += vec3(0.20, 0.14, 0.06) * warmHaze;
-    float sunHalo = pow(sunDot, 64.0) * 0.48;
-    float sunDisc = smoothstep(0.9985, 0.9996, sunDot) * 1.1;
-    sky += vec3(1.0, 0.96, 0.86) * (sunHalo + sunDisc);
+    float warmHaze = pow(sunDot, 4.5) * (1.0 - smoothstep(0.08, 0.72, elev));
+    sky += uSunHazeCol * (0.28 * warmHaze);
+    float sunHalo = pow(sunDot, 56.0) * 0.52;
+    float sunDisc = smoothstep(0.9985, 0.9996, sunDot) * 1.15;
+    sky += uSunDiscCol * (sunHalo + sunDisc);
+
+    // Subtle twinkling stars at dusk
+    if (uStarsAlpha > 0.01 && dir.y > 0.14) {
+      vec2 starGrid = floor((dir.xz / (dir.y + 0.32)) * 95.0);
+      float sRand = hash21(starGrid);
+      if (sRand > 0.992) {
+        float twinkle = 0.65 + 0.35 * sin(uTime * 2.4 + sRand * 120.0);
+        float starElev = smoothstep(0.14, 0.45, dir.y);
+        sky += vec3(0.92, 0.95, 1.0) * (uStarsAlpha * starElev * twinkle * 0.75);
+      }
+    }
 
     // Soft high-altitude wispy clouds & distant cumulus deck projected onto upper sky plane
     if (dir.y > 0.01) {
@@ -186,9 +202,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       float horizonFade = smoothstep(0.012, 0.11, dir.y);
       cloudMask *= horizonFade * 0.9;
 
-      vec3 cloudLit = mix(vec3(0.95, 0.98, 1.0), vec3(1.0, 0.99, 0.96), 0.45 + 0.55 * sunDot);
-      vec3 cloudShadow = vec3(0.73, 0.84, 0.95);
-      vec3 cloudCol = mix(cloudShadow, cloudLit, smoothstep(0.28, 0.75, wispy + sunDot * 0.25));
+      vec3 cloudLit = mix(uCloudLitCol, uSunDiscCol, 0.15 + 0.4 * pow(sunDot, 3.0));
+      vec3 cloudCol = mix(uCloudShadowCol, cloudLit, smoothstep(0.28, 0.75, wispy + sunDot * 0.25));
       sky = mix(sky, cloudCol, cloudMask);
     }
 
@@ -197,16 +212,27 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
-  ({ paused = false, sunDirection = [32, 22, 18] }) => {
+  ({ paused = false, sunDirection, timeOfDay = 'afternoon' }) => {
     const { camera } = useThree();
     const skyDomeRef = useRef<THREE.Mesh>(null);
     const cloudVariantRefs = useRef<(THREE.InstancedMesh | null)[]>([null, null, null]);
 
     const skyResources = useMemo(() => {
+      const initial = TIME_OF_DAY_PRESETS[timeOfDay];
+      const initSun = sunDirection ?? initial.sunDirection;
       const domeGeo = new THREE.SphereGeometry(620, 32, 20);
       const uniforms = {
-        uSunDir: { value: new THREE.Vector3(sunDirection[0], sunDirection[1], sunDirection[2]).normalize() },
+        uSunDir: { value: new THREE.Vector3(initSun[0], initSun[1], initSun[2]).normalize() },
         uTime: { value: 0 },
+        uZenithCol: { value: new THREE.Color(initial.skyZenith) },
+        uMidSkyCol: { value: new THREE.Color(initial.skyMid) },
+        uHorizonCol: { value: new THREE.Color(initial.skyHorizon) },
+        uBelowHorizonCol: { value: new THREE.Color(initial.skyBelowHorizon) },
+        uSunHazeCol: { value: new THREE.Color(initial.skySunHaze) },
+        uSunDiscCol: { value: new THREE.Color(initial.skySunDisc) },
+        uCloudLitCol: { value: new THREE.Color(initial.cloudLit) },
+        uCloudShadowCol: { value: new THREE.Color(initial.cloudShadow) },
+        uStarsAlpha: { value: initial.starsAlpha },
       };
       const domeMat = new THREE.ShaderMaterial({
         uniforms,
@@ -224,6 +250,7 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
       ];
 
       const cloudMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(initial.cloudMeshTint),
         vertexColors: true,
         transparent: true,
         opacity: 0.94,
@@ -234,12 +261,23 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
       return { domeGeo, domeMat, uniforms, cloudGeos, cloudMat };
     }, []);
 
-    // Keep sun direction synced if prop changes
-    useEffect(() => {
-      skyResources.uniforms.uSunDir.value
-        .set(sunDirection[0], sunDirection[1], sunDirection[2])
-        .normalize();
-    }, [skyResources, sunDirection]);
+    const targetPalette = useMemo(() => {
+      const preset = TIME_OF_DAY_PRESETS[timeOfDay];
+      const dir = sunDirection ?? preset.sunDirection;
+      return {
+        sunDir: new THREE.Vector3(dir[0], dir[1], dir[2]).normalize(),
+        zenith: new THREE.Color(preset.skyZenith),
+        mid: new THREE.Color(preset.skyMid),
+        horizon: new THREE.Color(preset.skyHorizon),
+        belowHorizon: new THREE.Color(preset.skyBelowHorizon),
+        sunHaze: new THREE.Color(preset.skySunHaze),
+        sunDisc: new THREE.Color(preset.skySunDisc),
+        cloudLit: new THREE.Color(preset.cloudLit),
+        cloudShadow: new THREE.Color(preset.cloudShadow),
+        cloudMeshTint: new THREE.Color(preset.cloudMeshTint),
+        starsAlpha: preset.starsAlpha,
+      };
+    }, [timeOfDay, sunDirection]);
 
     // Dispose GPU resources on unmount
     useEffect(() => {
@@ -301,7 +339,22 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
     useFrame((state, delta) => {
       if (paused) return;
       const dt = Math.min(delta, 0.1);
-      skyResources.uniforms.uTime.value = state.clock.getElapsedTime();
+      const u = skyResources.uniforms;
+      u.uTime.value = state.clock.getElapsedTime();
+
+      // Smoothly transition sky palette, sun angle, stars, and 3D cloud tint
+      const blend = 1 - Math.exp(-3.2 * dt);
+      u.uSunDir.value.lerp(targetPalette.sunDir, blend).normalize();
+      u.uZenithCol.value.lerp(targetPalette.zenith, blend);
+      u.uMidSkyCol.value.lerp(targetPalette.mid, blend);
+      u.uHorizonCol.value.lerp(targetPalette.horizon, blend);
+      u.uBelowHorizonCol.value.lerp(targetPalette.belowHorizon, blend);
+      u.uSunHazeCol.value.lerp(targetPalette.sunHaze, blend);
+      u.uSunDiscCol.value.lerp(targetPalette.sunDisc, blend);
+      u.uCloudLitCol.value.lerp(targetPalette.cloudLit, blend);
+      u.uCloudShadowCol.value.lerp(targetPalette.cloudShadow, blend);
+      u.uStarsAlpha.value = THREE.MathUtils.lerp(u.uStarsAlpha.value, targetPalette.starsAlpha, blend);
+      skyResources.cloudMat.color.lerp(targetPalette.cloudMeshTint, blend);
 
       // Keep sky dome centered on camera so you can walk endlessly without nearing the dome wall
       if (skyDomeRef.current) {

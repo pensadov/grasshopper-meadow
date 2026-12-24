@@ -10,11 +10,13 @@ import {
 import { MeadowSky } from './MeadowSky';
 import { WORLD_TERRAIN_SIZE } from './terrainUtils';
 import { IS_MOBILE_DEVICE } from '../utils/device';
+import { TimeOfDay, TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
 
 interface MeadowProps {
   shadeSpots?: { pos: number[], radius: number, type: string }[];
   paused?: boolean;
   playerFocusRef?: React.MutableRefObject<THREE.Vector3>;
+  timeOfDay?: TimeOfDay;
 }
 
 const BASIC_GRASS_PATCH = 110;
@@ -31,7 +33,7 @@ function wrapBasicCoord(value: number, center: number, patchSize: number, halfPa
   return center + d;
 }
 
-export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paused = false, playerFocusRef }) => {
+export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paused = false, playerFocusRef, timeOfDay = 'afternoon' }) => {
   const grassCount = IS_MOBILE_DEVICE ? 2600 : 8000;
   const flowerCount = IS_MOBILE_DEVICE ? 90 : 140;
   const pebbleCount = IS_MOBILE_DEVICE ? 100 : 180;
@@ -46,6 +48,8 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
   const coniferTrunkRef = useRef<THREE.InstancedMesh>(null);
   const coniferFoliageRef = useRef<THREE.InstancedMesh>(null);
   const sunLightRef = useRef<THREE.DirectionalLight>(null);
+  const hemiLightRef = useRef<THREE.HemisphereLight>(null);
+  const fogRef = useRef<THREE.Fog>(null);
   const sunTargetObj = useMemo(() => new THREE.Object3D(), []);
   const lastStreamCenterRef = useRef({ x: 0, z: 0 });
   const lastLightCenterRef = useRef({ x: 0, z: 0 });
@@ -174,23 +178,67 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
     }
   }, [envData, playerFocusRef]);
 
-  useFrame(() => {
-    if (paused || !playerFocusRef) return;
-    const fx = playerFocusRef.current.x;
-    const fz = playerFocusRef.current.z;
+  const currentSunOffsetRef = useRef(new THREE.Vector3(...TIME_OF_DAY_PRESETS[timeOfDay].sunOffset));
+  const lightTargets = useMemo(() => {
+    const p = TIME_OF_DAY_PRESETS[timeOfDay];
+    return {
+      sunOffset: new THREE.Vector3(...p.sunOffset),
+      sunColor: new THREE.Color(p.sunColor),
+      sunIntensity: p.basicSunIntensity,
+      hemiSky: new THREE.Color(p.hemiSky),
+      hemiGround: new THREE.Color(p.hemiGround),
+      hemiIntensity: p.basicHemiIntensity,
+      fogColor: new THREE.Color(p.fogColor),
+    };
+  }, [timeOfDay]);
+
+  useFrame((_, delta) => {
+    if (paused) return;
+    const dt = Math.min(delta, 0.1);
+    const blend = 1 - Math.exp(-3.2 * dt);
+    currentSunOffsetRef.current.lerp(lightTargets.sunOffset, blend);
+
+    if (hemiLightRef.current) {
+      hemiLightRef.current.color.lerp(lightTargets.hemiSky, blend);
+      hemiLightRef.current.groundColor.lerp(lightTargets.hemiGround, blend);
+      hemiLightRef.current.intensity = THREE.MathUtils.lerp(
+        hemiLightRef.current.intensity,
+        lightTargets.hemiIntensity,
+        blend
+      );
+    }
+    if (fogRef.current) {
+      fogRef.current.color.lerp(lightTargets.fogColor, blend);
+    }
+
+    const fx = playerFocusRef?.current.x ?? 0;
+    const fz = playerFocusRef?.current.z ?? 0;
 
     // Move sun light shadow frustum along with the player
     if (sunLightRef.current) {
+      sunLightRef.current.color.lerp(lightTargets.sunColor, blend);
+      sunLightRef.current.intensity = THREE.MathUtils.lerp(
+        sunLightRef.current.intensity,
+        lightTargets.sunIntensity,
+        blend
+      );
+
       const lx = Math.round(fx / 4) * 4;
       const lz = Math.round(fz / 4) * 4;
       if (lx !== lastLightCenterRef.current.x || lz !== lastLightCenterRef.current.z) {
         lastLightCenterRef.current.x = lx;
         lastLightCenterRef.current.z = lz;
-        sunTargetObj.position.set(lx, 0, lz);
-        sunTargetObj.updateMatrixWorld();
-        sunLightRef.current.position.set(lx + 20, 22, lz + 10);
       }
+      sunTargetObj.position.set(lastLightCenterRef.current.x, 0, lastLightCenterRef.current.z);
+      sunTargetObj.updateMatrixWorld();
+      sunLightRef.current.position.set(
+        lastLightCenterRef.current.x + currentSunOffsetRef.current.x,
+        currentSunOffsetRef.current.y,
+        lastLightCenterRef.current.z + currentSunOffsetRef.current.z
+      );
     }
+
+    if (!playerFocusRef) return;
 
     const dx = fx - lastStreamCenterRef.current.x;
     const dz = fz - lastStreamCenterRef.current.z;
@@ -383,8 +431,8 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
     <>
       {!paused && (
         <>
-          <MeadowSky paused={paused} sunDirection={[20, 22, 10]} />
-          <fog attach="fog" args={['#cfe6fb', 145, 420]} />
+          <MeadowSky paused={paused} timeOfDay={timeOfDay} />
+          <fog ref={fogRef} attach="fog" args={[TIME_OF_DAY_PRESETS.afternoon.fogColor, 145, 420]} />
         </>
       )}
       
@@ -480,7 +528,7 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
       {!paused && (
         <>
           <primitive object={sunTargetObj} />
-          <hemisphereLight args={['#bae6fd', '#4d7c0f', 0.6]} />
+          <hemisphereLight ref={hemiLightRef} args={['#bae6fd', '#4d7c0f', 0.6]} />
           <directionalLight 
             ref={sunLightRef}
             target={sunTargetObj}
