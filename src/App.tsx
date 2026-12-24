@@ -337,11 +337,32 @@ class SceneErrorBoundary extends React.Component<
 }
 
 export default function App() {
+  const urlParams = useMemo(
+    () => (typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null),
+    []
+  );
+  const initialMode: 'easy' | 'hard' =
+    urlParams?.get('mode') === 'hard'
+      ? 'hard'
+      : urlParams?.get('mode') === 'easy'
+      ? 'easy'
+      : IS_MOBILE_DEVICE
+      ? 'easy'
+      : 'hard';
+  const initialEnv: EnvironmentMode =
+    urlParams?.get('env') === 'realistic'
+      ? 'realistic'
+      : urlParams?.get('env') === 'basic'
+      ? 'basic'
+      : IS_MOBILE_DEVICE
+      ? 'basic'
+      : 'realistic';
+
   const [bugCount, setBugCount] = useState(IS_MOBILE_DEVICE ? 8 : 25);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
   const [zoomDistance, setZoomDistance] = useState(85);
-  const [mode, setMode] = useState<'easy' | 'hard'>('hard');
-  const [envMode, setEnvMode] = useState<EnvironmentMode>('realistic');
+  const [mode, setMode] = useState<'easy' | 'hard'>(initialMode);
+  const [envMode, setEnvMode] = useState<EnvironmentMode>(initialEnv);
   const [controlsCollapsed, setControlsCollapsed] = useState(true);
   const [contextLost, setContextLost] = useState(false);
   const [glError, setGlError] = useState<string | null>(null);
