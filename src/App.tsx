@@ -544,7 +544,7 @@ export default function App() {
       id: i,
       position: [x, 0, z] as [number, number, number],
       rotation: [0, Math.random() * Math.PI * 2, 0] as [number, number, number],
-      scale: 0.8 + Math.random() * 0.4,
+      scale: 1.35 + Math.random() * 0.55,
       hardVariant: hardVariants[i],
     }));
   }, []);
