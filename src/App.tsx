@@ -374,23 +374,11 @@ export default function App() {
     []
   );
   const initialMode: 'easy' | 'hard' =
-    urlParams?.get('mode') === 'hard'
-      ? 'hard'
-      : urlParams?.get('mode') === 'easy'
-      ? 'easy'
-      : IS_MOBILE_DEVICE
-      ? 'easy'
-      : 'hard';
+    urlParams?.get('mode') === 'easy' ? 'easy' : 'hard';
   const initialEnv: EnvironmentMode =
-    urlParams?.get('env') === 'realistic'
-      ? 'realistic'
-      : urlParams?.get('env') === 'basic'
-      ? 'basic'
-      : IS_MOBILE_DEVICE
-      ? 'basic'
-      : 'realistic';
+    urlParams?.get('env') === 'basic' ? 'basic' : 'realistic';
 
-  const [bugCount, setBugCount] = useState(IS_MOBILE_DEVICE ? 8 : 25);
+  const [bugCount, setBugCount] = useState(12);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
   const [zoomDistance, setZoomDistance] = useState(64);
   const [mode, setMode] = useState<'easy' | 'hard'>(initialMode);
