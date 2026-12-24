@@ -21,13 +21,13 @@ interface MeadowRealisticProps {
   paused?: boolean;
 }
 
-const GRASS_COUNT = IS_MOBILE_DEVICE ? 900 : 3800;
-const STALK_COUNT = IS_MOBILE_DEVICE ? 60 : 220;
-const DAISY_COUNT = IS_MOBILE_DEVICE ? 25 : 85;
-const BUTTERCUP_COUNT = IS_MOBILE_DEVICE ? 25 : 80;
-const CLOVER_COUNT = IS_MOBILE_DEVICE ? 25 : 75;
-const PEBBLE_COUNT = IS_MOBILE_DEVICE ? 25 : 70;
-const LEAF_COUNT = IS_MOBILE_DEVICE ? 15 : 40;
+const GRASS_COUNT = IS_MOBILE_DEVICE ? 2600 : 3800;
+const STALK_COUNT = IS_MOBILE_DEVICE ? 140 : 220;
+const DAISY_COUNT = IS_MOBILE_DEVICE ? 55 : 85;
+const BUTTERCUP_COUNT = IS_MOBILE_DEVICE ? 55 : 80;
+const CLOVER_COUNT = IS_MOBILE_DEVICE ? 50 : 75;
+const PEBBLE_COUNT = IS_MOBILE_DEVICE ? 45 : 70;
+const LEAF_COUNT = IS_MOBILE_DEVICE ? 28 : 40;
 
 const UP_VEC = new THREE.Vector3(0, 1, 0);
 
@@ -76,7 +76,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     textures.groundBump.repeat.set(30, 30);
 
     // Rolling hills terrain mesh
-    const terrainSegs = IS_MOBILE_DEVICE ? 32 : 64;
+    const terrainSegs = IS_MOBILE_DEVICE ? 48 : 64;
     const terrainGeo = new THREE.PlaneGeometry(280, 280, terrainSegs, terrainSegs);
     terrainGeo.rotateX(-Math.PI / 2);
     const tPos = terrainGeo.attributes.position;
@@ -113,11 +113,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
     const fernGeo = createFernClusterGeometry();
     const shadeRocks = shadeSpots.map((_, idx) => createSculptedRockGeometry(101 + idx * 37, 1, 2));
 
-    // Wind-animated PBR materials (skip custom vertex shaders on mobile for faster, safer shader compilation)
+    // Wind-animated PBR materials
     const attachWind = (mat: THREE.MeshStandardMaterial, strength: number, key: string) => {
-      if (!IS_MOBILE_DEVICE) {
-        applyMeadowWind(mat, windUniforms, strength, key);
-      }
+      applyMeadowWind(mat, windUniforms, strength, key);
     };
 
     const grassMat = new THREE.MeshStandardMaterial({

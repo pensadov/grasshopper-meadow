@@ -25,8 +25,8 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
   const rng = mulberry32(42071);
 
   // 1. Ground Loam / Moss / Turf Albedo & Bump
-  const gSize = lowMem ? 256 : 512;
-  const gScale = gSize / 512;
+  const gSize = 512;
+  const gScale = 1;
   const gColorCanvas = document.createElement('canvas');
   gColorCanvas.width = gSize;
   gColorCanvas.height = gSize;
@@ -52,7 +52,7 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
   ];
 
   // Soft blotches with tile-wrap stamping
-  const blotchCount = lowMem ? 140 : 420;
+  const blotchCount = lowMem ? 260 : 420;
   for (let i = 0; i < blotchCount; i++) {
     const x = rng() * gSize;
     const y = rng() * gSize;
@@ -86,7 +86,7 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
   }
 
   // Fine thatch fibers, soil grit & clover specks
-  const fiberCount = lowMem ? 900 : 3600;
+  const fiberCount = lowMem ? 1800 : 3600;
   for (let i = 0; i < fiberCount; i++) {
     const x = rng() * gSize;
     const y = rng() * gSize;
@@ -126,8 +126,8 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
   );
 
   // 2. Mossy Limestone / Granite Rock Texture
-  const rSize = lowMem ? 128 : 256;
-  const rScale = rSize / 256;
+  const rSize = 256;
+  const rScale = 1;
   const rColorCanvas = document.createElement('canvas');
   rColorCanvas.width = rSize;
   rColorCanvas.height = rSize;

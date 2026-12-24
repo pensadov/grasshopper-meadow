@@ -258,7 +258,7 @@ export function getGrasshopperTextures(
   const prepDataTex = (canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1) =>
     createTextureFromCanvas(canvas, THREE.NoColorSpace, maxAnisotropy, repeatX, repeatY);
 
-  const texScale = includeBump ? (IS_MOBILE_DEVICE ? 0.25 : 0.5) : IS_MOBILE_DEVICE ? 0.125 : 0.25;
+  const texScale = includeBump ? (IS_MOBILE_DEVICE ? 0.35 : 0.5) : 0.25;
   const createScaledCanvas = (w: number, h: number, scale = texScale) => {
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(32, Math.round(w * scale));
