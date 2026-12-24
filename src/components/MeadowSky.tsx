@@ -212,7 +212,7 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
-  ({ paused = false, sunDirection, timeOfDay = 'afternoon' }) => {
+  ({ paused = false, sunDirection, timeOfDay = 'golden' }) => {
     const { camera } = useThree();
     const skyDomeRef = useRef<THREE.Mesh>(null);
     const cloudVariantRefs = useRef<(THREE.InstancedMesh | null)[]>([null, null, null]);

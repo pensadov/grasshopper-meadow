@@ -13,7 +13,7 @@ export class MeadowAudioEngine {
   private enabled = false;
   private volume = 0.45;
   private jumpSfxEnabled = true;
-  private timeOfDay: TimeOfDay = 'afternoon';
+  private timeOfDay: TimeOfDay = 'golden';
   private birdTimer: number | null = null;
   private lastJumpTime = 0;
 

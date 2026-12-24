@@ -33,7 +33,7 @@ function wrapBasicCoord(value: number, center: number, patchSize: number, halfPa
   return center + d;
 }
 
-export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paused = false, playerFocusRef, timeOfDay = 'afternoon' }) => {
+export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paused = false, playerFocusRef, timeOfDay = 'golden' }) => {
   const grassCount = IS_MOBILE_DEVICE ? 2600 : 8000;
   const flowerCount = IS_MOBILE_DEVICE ? 90 : 140;
   const pebbleCount = IS_MOBILE_DEVICE ? 100 : 180;
@@ -432,7 +432,7 @@ export const Meadow: React.FC<MeadowProps> = React.memo(({ shadeSpots = [], paus
       {!paused && (
         <>
           <MeadowSky paused={paused} timeOfDay={timeOfDay} />
-          <fog ref={fogRef} attach="fog" args={[TIME_OF_DAY_PRESETS.afternoon.fogColor, 145, 420]} />
+          <fog ref={fogRef} attach="fog" args={[TIME_OF_DAY_PRESETS.golden.fogColor, 145, 420]} />
         </>
       )}
       

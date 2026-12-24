@@ -388,7 +388,7 @@ export default function App() {
     rawTimeParam === 'golden' ||
     rawTimeParam === 'dusk'
       ? rawTimeParam
-      : 'afternoon';
+      : 'golden';
 
   const [bugCount, setBugCount] = useState(12);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
