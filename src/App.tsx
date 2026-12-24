@@ -590,7 +590,7 @@ export default function App() {
   const createRenderer = useCallback((defaultProps: any) => {
     const canvas = defaultProps.canvas as HTMLCanvasElement;
     let creationStatus = '';
-    setDiagStage('creating-webgl');
+    queueMicrotask(() => setDiagStage('creating-webgl'));
 
     if (canvas && typeof canvas.addEventListener === 'function') {
       canvas.addEventListener(
@@ -642,17 +642,24 @@ export default function App() {
     for (const opts of attempts) {
       try {
         const renderer = new THREE.WebGLRenderer(opts);
+        const w = canvas?.clientWidth || window.innerWidth || 300;
+        const h = canvas?.clientHeight || window.innerHeight || 150;
+        renderer.setSize(w, h, false);
         const glCtx = renderer.getContext();
+        let rendererInfo = 'WebGL';
         try {
           const dbg = glCtx.getExtension('WEBGL_debug_renderer_info');
           const rendererName = dbg
             ? glCtx.getParameter(dbg.UNMASKED_RENDERER_WEBGL)
             : glCtx.getParameter(glCtx.RENDERER);
-          setGlRendererInfo(String(rendererName || 'WebGL'));
+          rendererInfo = String(rendererName || 'WebGL');
         } catch {
-          setGlRendererInfo('WebGL');
+          rendererInfo = 'WebGL';
         }
-        setDiagStage('webgl-ready');
+        queueMicrotask(() => {
+          setGlRendererInfo(rendererInfo);
+          setDiagStage('webgl-ready');
+        });
         return renderer;
       } catch (err) {
         lastErr = err;

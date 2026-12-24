@@ -37,18 +37,18 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
   gBumpCanvas.height = gSize;
   const gbCtx = gBumpCanvas.getContext('2d')!;
 
-  // Rich organic meadow soil + moss base
-  gCtx.fillStyle = '#475c27';
+  // Rich sunlit meadow turf + soft moss base (kept bright since terrain vertex colors also tint it)
+  gCtx.fillStyle = '#8fb359';
   gCtx.fillRect(0, 0, gSize, gSize);
   gbCtx.fillStyle = '#787878';
   gbCtx.fillRect(0, 0, gSize, gSize);
 
   const soilPatches = [
-    'rgba(78, 66, 42, 0.34)',   // warm humus
-    'rgba(52, 78, 28, 0.36)',   // deep moss
-    'rgba(92, 118, 42, 0.28)',  // sun-warmed turf
-    'rgba(60, 50, 32, 0.25)',   // dark loam
-    'rgba(108, 102, 54, 0.22)', // dry thatch
+    'rgba(150, 138, 98, 0.30)',  // warm light loam
+    'rgba(116, 158, 66, 0.34)',  // fresh moss
+    'rgba(166, 198, 96, 0.32)',  // sun-warmed turf
+    'rgba(130, 118, 86, 0.24)',  // soft soil
+    'rgba(192, 186, 114, 0.26)', // sunlit dry thatch
   ];
 
   // Soft blotches with tile-wrap stamping
@@ -95,10 +95,10 @@ export function createMeadowTextures(lowMem = false): MeadowTextures {
     const tone = rng();
     gCtx.strokeStyle =
       tone < 0.25
-        ? 'rgba(128, 118, 68, 0.38)'
+        ? 'rgba(196, 186, 118, 0.38)'
         : tone < 0.65
-        ? 'rgba(66, 94, 30, 0.42)'
-        : 'rgba(54, 44, 28, 0.35)';
+        ? 'rgba(128, 172, 68, 0.40)'
+        : 'rgba(116, 102, 72, 0.30)';
     gCtx.lineWidth = (0.8 + rng() * 1.2) * gScale;
     gCtx.beginPath();
     gCtx.moveTo(x, y);
@@ -202,9 +202,9 @@ export function createGrassBladeGeometry(): THREE.BufferGeometry {
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  const rootColor = new THREE.Color('#3b5a1c');
-  const midColor = new THREE.Color('#6f9b32');
-  const tipColor = new THREE.Color('#a7cc52');
+  const rootColor = new THREE.Color('#8fa86b');
+  const midColor = new THREE.Color('#cfe0a8');
+  const tipColor = new THREE.Color('#f4fad8');
   const tmpColor = new THREE.Color();
 
   for (let i = 0; i <= segments; i++) {
