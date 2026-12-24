@@ -13,6 +13,7 @@ import { Meadow } from './components/Meadow';
 import { MeadowRealistic } from './components/Meadow_realistic';
 import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/AnalyzeMode';
 import { EnvironmentMode, getTerrainHeight } from './components/terrainUtils';
+import { IS_MOBILE_DEVICE } from './utils/device';
 import { 
   ZoomIn, ZoomOut, RotateCcw, Bug, Zap, ZapOff, Leaf, Eye,
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses, Flame, Trees, Box,
@@ -317,12 +318,13 @@ class SceneErrorBoundary extends React.Component<
 }
 
 export default function App() {
-  const [bugCount, setBugCount] = useState(25);
+  const [bugCount, setBugCount] = useState(IS_MOBILE_DEVICE ? 12 : 25);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
   const [zoomDistance, setZoomDistance] = useState(85);
   const [mode, setMode] = useState<'easy' | 'hard'>('hard');
   const [envMode, setEnvMode] = useState<EnvironmentMode>('realistic');
   const [controlsCollapsed, setControlsCollapsed] = useState(true);
+  const [contextLost, setContextLost] = useState(false);
   const [analyzeMode, setAnalyzeMode] = useState(false);
   const [analyzeModel, setAnalyzeModel] = useState<AnalyzeModelId>('lubber');
   const [analyzeVariant, setAnalyzeVariant] = useState(0);
@@ -504,9 +506,62 @@ export default function App() {
 
   return (
     <SceneErrorBoundary>
-    <div className={`w-full h-screen relative overflow-hidden font-sans ${analyzeMode ? 'bg-[#e9eee4]' : 'bg-sky-100'}`}>
+    <div className={`w-full h-screen h-[100dvh] relative overflow-hidden font-sans ${analyzeMode ? 'bg-[#e9eee4]' : 'bg-sky-100'}`}>
+      {contextLost && (
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-sky-100/95 p-6 text-center text-slate-800">
+          <p className="mb-2 text-sm font-semibold">3D graphics context was reset by your device</p>
+          <p className="mb-4 max-w-xs text-xs text-slate-600">
+            Reload to restore the scene, or switch to the lighter Basic environment.
+          </p>
+          <div className="flex gap-2">
+            <button
+              onClick={() => window.location.reload()}
+              className="rounded-xl bg-lime-600 px-4 py-2 text-xs font-bold text-white shadow"
+            >
+              Reload Scene
+            </button>
+            {envMode !== 'basic' && (
+              <button
+                onClick={() => {
+                  setEnvMode('basic');
+                  setBugCount((c) => Math.min(c, 8));
+                  setContextLost(false);
+                }}
+                className="rounded-xl bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow border border-slate-200"
+              >
+                Use Basic Mode
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {/* Single Shared 3D Scene Canvas */}
-      <Canvas shadows={{ type: THREE.PCFShadowMap }} dpr={[1, 1.5]} gl={{ antialias: true, powerPreference: 'high-performance' }}>
+      <Canvas
+        shadows={IS_MOBILE_DEVICE ? false : { type: THREE.PCFShadowMap }}
+        dpr={IS_MOBILE_DEVICE ? 1 : [1, 1.5]}
+        gl={{
+          antialias: !IS_MOBILE_DEVICE,
+          powerPreference: IS_MOBILE_DEVICE ? 'default' : 'high-performance',
+        }}
+        onCreated={({ gl }) => {
+          const canvas = gl.domElement;
+          canvas.addEventListener(
+            'webglcontextlost',
+            (e) => {
+              e.preventDefault();
+              setContextLost(true);
+            },
+            false
+          );
+          canvas.addEventListener(
+            'webglcontextrestored',
+            () => {
+              setContextLost(false);
+            },
+            false
+          );
+        }}
+      >
         <XR store={store}>
           {!analyzeMode ? (
             <>

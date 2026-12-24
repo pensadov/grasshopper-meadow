@@ -3,6 +3,7 @@ import { Sky } from '@react-three/drei';
 import { useThree, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { getTerrainHeight, getTerrainNormal } from './terrainUtils';
+import { IS_MOBILE_DEVICE } from '../utils/device';
 import {
   mulberry32,
   createMeadowTextures,
@@ -20,13 +21,13 @@ interface MeadowRealisticProps {
   paused?: boolean;
 }
 
-const GRASS_COUNT = 3800;
-const STALK_COUNT = 220;
-const DAISY_COUNT = 85;
-const BUTTERCUP_COUNT = 80;
-const CLOVER_COUNT = 75;
-const PEBBLE_COUNT = 70;
-const LEAF_COUNT = 40;
+const GRASS_COUNT = IS_MOBILE_DEVICE ? 1200 : 3800;
+const STALK_COUNT = IS_MOBILE_DEVICE ? 80 : 220;
+const DAISY_COUNT = IS_MOBILE_DEVICE ? 35 : 85;
+const BUTTERCUP_COUNT = IS_MOBILE_DEVICE ? 35 : 80;
+const CLOVER_COUNT = IS_MOBILE_DEVICE ? 30 : 75;
+const PEBBLE_COUNT = IS_MOBILE_DEVICE ? 30 : 70;
+const LEAF_COUNT = IS_MOBILE_DEVICE ? 20 : 40;
 
 const UP_VEC = new THREE.Vector3(0, 1, 0);
 
@@ -52,9 +53,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
   // Shared wind time uniform updated in useFrame
   const windUniforms = useMemo(() => ({ uTime: { value: 0 } }), []);
 
-  // Lightweight procedural equirectangular IBL (0ms GPU bake, instant specular reflections)
+  // Lightweight procedural equirectangular IBL (skipped on mobile to avoid PMREM shader/render-target spike)
   useEffect(() => {
-    if (paused) return;
+    if (paused || IS_MOBILE_DEVICE) return;
     const envTex = createMeadowEnvTexture();
     const prevEnv = scene.environment;
     const prevIntensity = scene.environmentIntensity;
@@ -70,12 +71,13 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
 
   // Build procedural textures, terrain mesh, geometries, and wind-animated materials
   const assets = useMemo(() => {
-    const textures = createMeadowTextures();
+    const textures = createMeadowTextures(IS_MOBILE_DEVICE);
     textures.groundColor.repeat.set(30, 30);
     textures.groundBump.repeat.set(30, 30);
 
     // Rolling hills terrain mesh
-    const terrainGeo = new THREE.PlaneGeometry(280, 280, 64, 64);
+    const terrainSegs = IS_MOBILE_DEVICE ? 32 : 64;
+    const terrainGeo = new THREE.PlaneGeometry(280, 280, terrainSegs, terrainSegs);
     terrainGeo.rotateX(-Math.PI / 2);
     const tPos = terrainGeo.attributes.position;
     const tColors = new Float32Array(tPos.count * 3);
@@ -582,7 +584,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(({ sha
             position={[28, 26, 16]}
             color="#fffbeb"
             intensity={1.5}
-            castShadow
+            castShadow={!IS_MOBILE_DEVICE}
             shadow-mapSize={[512, 512]}
             shadow-bias={-0.0005}
             shadow-normalBias={0.025}

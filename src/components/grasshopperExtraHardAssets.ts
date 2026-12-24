@@ -284,11 +284,15 @@ export function getGrasshopperTextures(
     return tex;
   };
 
-  const texScale = includeBump ? 0.5 : 0.25;
+  const isMobile =
+    typeof window !== 'undefined' &&
+    (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+      (window.matchMedia?.('(pointer: coarse)').matches && window.innerWidth <= 1024));
+  const texScale = includeBump ? (isMobile ? 0.25 : 0.5) : isMobile ? 0.125 : 0.25;
   const createScaledCanvas = (w: number, h: number, scale = texScale) => {
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(64, Math.round(w * scale));
-    canvas.height = Math.max(32, Math.round(h * scale));
+    canvas.width = Math.max(32, Math.round(w * scale));
+    canvas.height = Math.max(16, Math.round(h * scale));
     const ctx = canvas.getContext('2d')!;
     if (scale !== 1) ctx.scale(scale, scale);
     return { canvas, ctx };
