@@ -12,7 +12,8 @@ import { Grasshopper } from './components/Grasshopper';
 import { Meadow } from './components/Meadow';
 import { MeadowRealistic } from './components/Meadow_realistic';
 import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/AnalyzeMode';
-import { EnvironmentMode, getTerrainHeight } from './components/terrainUtils';
+import { EnvironmentMode, getTerrainHeight, WORLD_WALK_BOUND } from './components/terrainUtils';
+import { mulberry32 } from './components/meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from './utils/device';
 import { 
   ZoomIn, ZoomOut, RotateCcw, Bug, Zap, ZapOff, Leaf, Eye,
@@ -30,14 +31,30 @@ const _desiredTarget = new THREE.Vector3();
 const _prevTarget = new THREE.Vector3();
 const _targetDelta = new THREE.Vector3();
 
-const SHADE_SPOTS = [
-  { pos: [16, 0, 16], radius: 3.5, type: 'rock' },
-  { pos: [-20, 0, -10], radius: 4.5, type: 'leaf' },
-  { pos: [10, 0, -24], radius: 3, type: 'rock' },
-  { pos: [-24, 0, 20], radius: 4, type: 'leaf' },
-  { pos: [24, 0, -8], radius: 3.5, type: 'leaf' },
-  { pos: [-6, 0, 26], radius: 3, type: 'rock' },
-];
+const SHADE_SPOTS = (() => {
+  const spots = [
+    { pos: [16, 0, 16], radius: 3.5, type: 'rock' },
+    { pos: [-20, 0, -10], radius: 4.5, type: 'leaf' },
+    { pos: [10, 0, -24], radius: 3, type: 'rock' },
+    { pos: [-24, 0, 20], radius: 4, type: 'leaf' },
+    { pos: [24, 0, -8], radius: 3.5, type: 'leaf' },
+    { pos: [-6, 0, 26], radius: 3, type: 'rock' },
+  ];
+
+  // Deterministically scatter additional rocks and fern clusters across the outer hills & valleys
+  const rng = mulberry32(42073);
+  const extraCount = 30;
+  for (let i = 0; i < extraCount; i++) {
+    const angle = (i / extraCount) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+    const radius = 44 + Math.sqrt((i + 0.5) / extraCount) * 195 + (rng() - 0.5) * 18;
+    const x = THREE.MathUtils.clamp(Math.cos(angle) * radius, -238, 238);
+    const z = THREE.MathUtils.clamp(Math.sin(angle) * radius, -238, 238);
+    const spotRadius = 2.8 + rng() * 2.2;
+    const type = rng() < 0.45 ? 'rock' : 'leaf';
+    spots.push({ pos: [x, 0, z], radius: spotRadius, type });
+  }
+  return spots;
+})();
 
 type MovementState = {
   forward: boolean;
@@ -62,7 +79,9 @@ const CameraRig = ({
   envMode,
   isInteracting,
   savedCamPosRef,
-  savedTargetRef
+  savedTargetRef,
+  playerFocusRef,
+  playerMoveDirRef
 }: {
   zoomDistance: number;
   setZoomDistance: (v: number) => void;
@@ -77,6 +96,8 @@ const CameraRig = ({
   isInteracting: React.MutableRefObject<boolean>;
   savedCamPosRef: React.MutableRefObject<[number, number, number]>;
   savedTargetRef: React.MutableRefObject<[number, number, number]>;
+  playerFocusRef: React.MutableRefObject<THREE.Vector3>;
+  playerMoveDirRef: React.MutableRefObject<THREE.Vector3>;
 }) => {
   const { camera, controls, gl } = useThree();
   const lastUiSyncRef = useRef(0);
@@ -132,6 +153,9 @@ const CameraRig = ({
         resetViewRef.current = false;
       }
       orbit.update();
+      playerFocusRef.current.copy(target);
+      savedCamPosRef.current = [camera.position.x, camera.position.y, camera.position.z];
+      savedTargetRef.current = [target.x, target.y, target.z];
       return;
     }
 
@@ -152,13 +176,17 @@ const CameraRig = ({
       _right.crossVectors(_forward, UP_AXIS).normalize();
 
       const dist = camera.position.distanceTo(target);
-      const moveSpeed = THREE.MathUtils.clamp(dist * 0.68, 5.5, 36) * clampedDelta;
+      const moveSpeed = THREE.MathUtils.clamp(dist * 0.78, 7.5, 48) * clampedDelta;
 
       _moveDelta.set(0, 0, 0);
       if (movement.forward) _moveDelta.addScaledVector(_forward, moveSpeed);
       if (movement.backward) _moveDelta.addScaledVector(_forward, -moveSpeed);
       if (movement.right) _moveDelta.addScaledVector(_right, moveSpeed);
       if (movement.left) _moveDelta.addScaledVector(_right, -moveSpeed);
+
+      if (_moveDelta.lengthSq() > 0.00001) {
+        playerMoveDirRef.current.copy(_moveDelta).normalize();
+      }
 
       target.add(_moveDelta);
       camera.position.add(_moveDelta);
@@ -187,9 +215,9 @@ const CameraRig = ({
         camera.position.add(_targetDelta);
       }
     } else {
-      // Keep orbit target softly anchored to meadow terrain surface & bounds
-      const clampedX = THREE.MathUtils.clamp(target.x, -56, 56);
-      const clampedZ = THREE.MathUtils.clamp(target.z, -56, 56);
+      // Keep orbit target anchored to meadow terrain surface across the expanded hills & valleys
+      const clampedX = THREE.MathUtils.clamp(target.x, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
+      const clampedZ = THREE.MathUtils.clamp(target.z, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
       const clampShiftX = clampedX - target.x;
       const clampShiftZ = clampedZ - target.z;
       if (clampShiftX !== 0 || clampShiftZ !== 0) {
@@ -198,8 +226,11 @@ const CameraRig = ({
         camera.position.x += clampShiftX;
         camera.position.z += clampShiftZ;
       }
+      const prevTargetY = target.y;
       const desiredGroundY = getTerrainHeight(target.x, target.z, envMode) + 0.22;
       target.y = THREE.MathUtils.lerp(target.y, desiredGroundY, 1 - Math.pow(0.002, clampedDelta));
+      // Shift camera vertically with the slope so climbing hills keeps a natural view angle
+      camera.position.y += target.y - prevTargetY;
     }
 
     // 4. UI Slider / Button Zoom glide (never fights wheel/orbit)
@@ -219,11 +250,12 @@ const CameraRig = ({
 
     // 5. Prevent camera from dipping below hillside terrain
     const camGroundY = getTerrainHeight(camera.position.x, camera.position.z, envMode);
-    if (camera.position.y < camGroundY + 0.55) {
-      camera.position.y = camGroundY + 0.55;
+    if (camera.position.y < camGroundY + 0.65) {
+      camera.position.y = camGroundY + 0.65;
     }
 
     orbit.update();
+    playerFocusRef.current.copy(target);
     savedCamPosRef.current = [camera.position.x, camera.position.y, camera.position.z];
     savedTargetRef.current = [target.x, target.y, target.z];
 
@@ -389,8 +421,10 @@ export default function App() {
     rotateRight: false
   });
   
-  // Shared registry for collision detection
+  // Shared registry for collision detection & live player exploration focus
   const positionsRef = useRef<Map<number, THREE.Vector3>>(new Map());
+  const playerFocusRef = useRef(new THREE.Vector3(0, 0.25, 0));
+  const playerMoveDirRef = useRef(new THREE.Vector3(0, 0, -1));
   
   // Shared interaction & camera glide refs
   const isInteractingRef = useRef(false);
@@ -480,18 +514,20 @@ export default function App() {
     };
   }, [analyzeMode]);
 
-  // Pick a random bug to follow when mode is enabled
+  // Pick a nearby bug to follow when mode is enabled
   useEffect(() => {
     if (followMode) {
-      const ids = Array.from({ length: bugCount }, (_, i) => i);
-      setFollowedBugId(ids[Math.floor(Math.random() * ids.length)]);
+      const fx = playerFocusRef.current.x;
+      const fz = playerFocusRef.current.z;
+      const candidates = Array.from({ length: bugCount }, (_, i) => {
+        const pos = positionsRef.current.get(i);
+        const distSq = pos ? (pos.x - fx) * (pos.x - fx) + (pos.z - fz) * (pos.z - fz) : Infinity;
+        return { id: i, distSq };
+      }).sort((a, b) => a.distSq - b.distSq);
+      const poolSize = Math.min(5, candidates.length);
+      setFollowedBugId(candidates[Math.floor(Math.random() * poolSize)]?.id ?? 0);
     } else {
       setFollowedBugId(null);
-      // Reset camera target to center when disabling
-      if (positionsRef.current) {
-        // We'll let OrbitControls handle the manual reset if needed, 
-        // but typically users want to go back to center.
-      }
     }
   }, [followMode, bugCount]);
 
@@ -755,6 +791,8 @@ export default function App() {
                 isInteracting={isInteractingRef}
                 savedCamPosRef={savedCamPosRef}
                 savedTargetRef={savedTargetRef}
+                playerFocusRef={playerFocusRef}
+                playerMoveDirRef={playerMoveDirRef}
               />
               <TargetIndicator 
                 enabled={followMode} 
@@ -792,9 +830,9 @@ export default function App() {
           <group visible={!analyzeMode}>
             <Suspense fallback={null}>
               {envMode === 'basic' ? (
-                <Meadow shadeSpots={SHADE_SPOTS} paused={analyzeMode} />
+                <Meadow shadeSpots={SHADE_SPOTS} paused={analyzeMode} playerFocusRef={playerFocusRef} />
               ) : (
-                <MeadowRealistic shadeSpots={SHADE_SPOTS} paused={analyzeMode} />
+                <MeadowRealistic shadeSpots={SHADE_SPOTS} paused={analyzeMode} playerFocusRef={playerFocusRef} />
               )}
               {visibleGrasshoppers.map((gh) => (
                 <Grasshopper 
@@ -810,6 +848,9 @@ export default function App() {
                   hardVariant={gh.hardVariant}
                   envMode={envMode}
                   paused={analyzeMode}
+                  playerFocusRef={playerFocusRef}
+                  playerMoveDirRef={playerMoveDirRef}
+                  isFollowed={followMode && followedBugId === gh.id}
                 />
               ))}
               {/* Standard shadows from directional light are used instead of ContactShadows for better stability */}
