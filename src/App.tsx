@@ -5,7 +5,7 @@
 
 import React, { useState, useMemo, Suspense, useRef, useEffect, useCallback } from 'react';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
-import { OrbitControls, PerspectiveCamera, Environment, ContactShadows } from '@react-three/drei';
+import { PerspectiveCamera, Environment, ContactShadows } from '@react-three/drei';
 import { XR, createXRStore } from '@react-three/xr';
 import * as THREE from 'three';
 import { Grasshopper } from './components/Grasshopper';
@@ -20,6 +20,8 @@ import {
   WORLD_WALK_BOUND,
   LANDMARK_LOCATIONS,
   POND_CENTER,
+  POND_WATER_Y,
+  getPondRadiusAtAngle,
   isInsidePond,
   getDistanceToFootpath,
 } from './components/terrainUtils';
@@ -34,19 +36,31 @@ import {
   Volume2, VolumeX, Sun, Sunrise, Sunset, Moon, Compass, Waves, Home
 } from 'lucide-react';
 
-const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const EYE_HEIGHT = 2.15;
+const WALK_SPEED = 11.5;
+const SPRINT_SPEED = 20.5;
+const MIN_FOV = 20;
+const MAX_FOV = 64;
+const DEFAULT_FOV = 56;
+const MIN_PITCH = -1.08;
+const MAX_PITCH = 1.05;
+
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _moveDelta = new THREE.Vector3();
-const _dir = new THREE.Vector3();
-const _desiredCam = new THREE.Vector3();
-const _desiredTarget = new THREE.Vector3();
-const _prevTarget = new THREE.Vector3();
-const _targetDelta = new THREE.Vector3();
 
 type CameraGlideGoal = {
-  targetXZ: [number, number];
-  camOffset: [number, number, number];
+  x: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+};
+
+type PlayerPose = {
+  x: number;
+  z: number;
+  yaw: number;
+  pitch: number;
 };
 
 type NavStatus = {
@@ -54,6 +68,43 @@ type NavStatus = {
   z: number;
   headingRad: number;
 };
+
+const CLEARING_POSE: PlayerPose = {
+  x: 12,
+  z: 12,
+  yaw: Math.atan2(36, 38),
+  pitch: -0.11,
+};
+
+const POND_OVERLOOK_POSE: PlayerPose = {
+  x: -47,
+  z: -71,
+  yaw: Math.atan2(-POND_CENTER.x - 47, -POND_CENTER.z - 71),
+  pitch: -0.15,
+};
+
+function clampPlayerXZ(x: number, z: number): [number, number] {
+  let cx = THREE.MathUtils.clamp(x, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
+  let cz = THREE.MathUtils.clamp(z, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
+  // Keep player grounded on the shallow shore instead of walking into deep pond water
+  if (isInsidePond(cx, cz, -1.2)) {
+    const dx = cx - POND_CENTER.x;
+    const dz = cz - POND_CENTER.z;
+    const theta = Math.hypot(dx, dz) > 0.01 ? Math.atan2(dz, dx) : 0.6;
+    const shoreR = Math.max(2, getPondRadiusAtAngle(theta) - 1.1);
+    cx = POND_CENTER.x + Math.cos(theta) * shoreR;
+    cz = POND_CENTER.z + Math.sin(theta) * shoreR;
+  }
+  return [cx, cz];
+}
+
+function getStandingHeight(x: number, z: number, envMode: EnvironmentMode): number {
+  const terrainY = getTerrainHeight(x, z, envMode);
+  if (envMode === 'realistic' && isInsidePond(x, z, 0.5)) {
+    return Math.max(terrainY, POND_WATER_Y - 0.12) + EYE_HEIGHT;
+  }
+  return terrainY + EYE_HEIGHT;
+}
 
 const SHADE_SPOTS = (() => {
   const spots = [
@@ -88,13 +139,14 @@ type MovementState = {
   right: boolean;
   rotateLeft: boolean;
   rotateRight: boolean;
+  sprint: boolean;
 };
 
-// Unified camera controller for Orbit, Pan, Zoom, 4-way movement, Follow Cam, Landmark glide, and Terrain clamping
-const CameraRig = ({
-  zoomDistance,
-  setZoomDistance,
-  zoomTargetRef,
+// Grounded first-person walking camera bound to the meadow floor
+const FirstPersonRig = ({
+  zoomFov,
+  setZoomFov,
+  fovTargetRef,
   glideGoalRef,
   followMode,
   followedBugId,
@@ -102,16 +154,14 @@ const CameraRig = ({
   positionsRef,
   movement,
   envMode,
-  isInteracting,
-  savedCamPosRef,
-  savedTargetRef,
+  savedPoseRef,
   playerFocusRef,
   playerMoveDirRef,
-  onNavUpdate
+  onNavUpdate,
 }: {
-  zoomDistance: number;
-  setZoomDistance: (v: number) => void;
-  zoomTargetRef: React.MutableRefObject<number | null>;
+  zoomFov: number;
+  setZoomFov: (v: number) => void;
+  fovTargetRef: React.MutableRefObject<number | null>;
   glideGoalRef: React.MutableRefObject<CameraGlideGoal | null>;
   followMode: boolean;
   followedBugId: number | null;
@@ -119,210 +169,302 @@ const CameraRig = ({
   positionsRef: React.MutableRefObject<Map<number, THREE.Vector3>>;
   movement: MovementState;
   envMode: EnvironmentMode;
-  isInteracting: React.MutableRefObject<boolean>;
-  savedCamPosRef: React.MutableRefObject<[number, number, number]>;
-  savedTargetRef: React.MutableRefObject<[number, number, number]>;
+  savedPoseRef: React.MutableRefObject<PlayerPose>;
   playerFocusRef: React.MutableRefObject<THREE.Vector3>;
   playerMoveDirRef: React.MutableRefObject<THREE.Vector3>;
   onNavUpdate: (nav: NavStatus) => void;
 }) => {
-  const { camera, controls, gl } = useThree();
+  const { camera, gl } = useThree();
+  const posXRef = useRef(savedPoseRef.current.x);
+  const posZRef = useRef(savedPoseRef.current.z);
+  const currentYRef = useRef(getStandingHeight(savedPoseRef.current.x, savedPoseRef.current.z, envMode));
+  const yawRef = useRef(savedPoseRef.current.yaw);
+  const pitchRef = useRef(savedPoseRef.current.pitch);
+  const targetYawRef = useRef(savedPoseRef.current.yaw);
+  const targetPitchRef = useRef(savedPoseRef.current.pitch);
+  const walkPhaseRef = useRef(0);
+  const walkBobRef = useRef(0);
+  const isDraggingRef = useRef(false);
+  const lastPointerRef = useRef({ x: 0, y: 0, id: -1 });
   const lastUiSyncRef = useRef(0);
   const lastNavSyncRef = useRef(0);
-  const lastReportedNavRef = useRef<NavStatus>({ x: 0, z: 0, headingRad: -Math.PI / 4 });
+  const lastReportedNavRef = useRef<NavStatus>({
+    x: savedPoseRef.current.x,
+    z: savedPoseRef.current.z,
+    headingRad: -savedPoseRef.current.yaw,
+  });
 
-  // Track OrbitControls interactions and cancel automated glides when user grabs camera
+  // Sync camera immediately on mount (e.g. when returning from Analyze mode)
   useEffect(() => {
-    if (!controls) return;
-    const orbit = controls as any;
-    const onStart = () => {
-      isInteracting.current = true;
-      zoomTargetRef.current = null;
-      glideGoalRef.current = null;
-    };
-    const onEnd = () => {
-      isInteracting.current = false;
-    };
-    orbit.addEventListener('start', onStart);
-    orbit.addEventListener('end', onEnd);
-    return () => {
-      orbit.removeEventListener('start', onStart);
-      orbit.removeEventListener('end', onEnd);
-    };
-  }, [controls, isInteracting, glideGoalRef, zoomTargetRef]);
+    const pose = savedPoseRef.current;
+    posXRef.current = pose.x;
+    posZRef.current = pose.z;
+    yawRef.current = pose.yaw;
+    pitchRef.current = pose.pitch;
+    targetYawRef.current = pose.yaw;
+    targetPitchRef.current = pose.pitch;
+    const eyeY = getStandingHeight(pose.x, pose.z, envMode);
+    currentYRef.current = eyeY;
 
-  // Cancel UI zoom target when user scrolls mouse wheel directly on canvas
+    camera.rotation.order = 'YXZ';
+    camera.position.set(pose.x, eyeY, pose.z);
+    camera.rotation.set(pose.pitch, pose.yaw, 0);
+  }, [camera, envMode, savedPoseRef]);
+
+  // Smooth click-and-drag / touch-drag look + scroll wheel optical FOV zoom
   useEffect(() => {
     const dom = gl.domElement;
-    const onWheel = () => {
-      zoomTargetRef.current = null;
-      glideGoalRef.current = null;
+    dom.style.touchAction = 'none';
+    dom.style.cursor = 'grab';
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      isDraggingRef.current = true;
+      lastPointerRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+      dom.style.cursor = 'grabbing';
     };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!isDraggingRef.current || e.pointerId !== lastPointerRef.current.id) return;
+      const dx = e.clientX - lastPointerRef.current.x;
+      const dy = e.clientY - lastPointerRef.current.y;
+      lastPointerRef.current.x = e.clientX;
+      lastPointerRef.current.y = e.clientY;
+
+      if (Math.abs(dx) + Math.abs(dy) > 0) {
+        glideGoalRef.current = null;
+      }
+
+      const sens = e.pointerType === 'touch' ? 0.0046 : 0.0032;
+      targetYawRef.current -= dx * sens;
+      targetPitchRef.current = THREE.MathUtils.clamp(
+        targetPitchRef.current - dy * sens,
+        MIN_PITCH,
+        MAX_PITCH
+      );
+    };
+
+    const endDrag = (e: PointerEvent) => {
+      if (e.pointerId !== lastPointerRef.current.id) return;
+      isDraggingRef.current = false;
+      lastPointerRef.current.id = -1;
+      dom.style.cursor = 'grab';
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      const persp = camera as THREE.PerspectiveCamera;
+      if (!persp.isPerspectiveCamera) return;
+      const baseFov = fovTargetRef.current ?? persp.fov;
+      const step = Math.sign(e.deltaY) * 3.2;
+      const next = THREE.MathUtils.clamp(baseFov + step, MIN_FOV, MAX_FOV);
+      fovTargetRef.current = next;
+    };
+
+    dom.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
     dom.addEventListener('wheel', onWheel, { passive: true });
-    return () => dom.removeEventListener('wheel', onWheel);
-  }, [gl, glideGoalRef, zoomTargetRef]);
+
+    return () => {
+      dom.style.cursor = '';
+      dom.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
+      dom.removeEventListener('wheel', onWheel);
+    };
+  }, [camera, gl, fovTargetRef, glideGoalRef]);
 
   useFrame((state, delta) => {
-    if (!controls || gl.xr.isPresenting) return;
-    const orbit = controls as any;
-    const target: THREE.Vector3 = orbit.target;
-    const clampedDelta = Math.min(delta, 0.1);
+    if (gl.xr.isPresenting) return;
+    const dt = Math.min(delta, 0.1);
     const now = state.clock.getElapsedTime();
 
-    const syncCompass = () => {
-      if (now - lastNavSyncRef.current < 0.09) return;
-      camera.getWorldDirection(_forward);
-      _forward.y = 0;
-      if (_forward.lengthSq() < 0.0001) {
-        _forward.set(0, 0, -1);
-      } else {
-        _forward.normalize();
+    let isWalking = false;
+
+    // 1. Grounded Landmark / Reset smooth glide (always stays bound to terrain height)
+    if (glideGoalRef.current) {
+      const goal = glideGoalRef.current;
+      const glideAlpha = 1 - Math.exp(-4.2 * dt);
+      posXRef.current = THREE.MathUtils.lerp(posXRef.current, goal.x, glideAlpha);
+      posZRef.current = THREE.MathUtils.lerp(posZRef.current, goal.z, glideAlpha);
+
+      const yawDiff = Math.atan2(
+        Math.sin(goal.yaw - targetYawRef.current),
+        Math.cos(goal.yaw - targetYawRef.current)
+      );
+      targetYawRef.current += yawDiff * glideAlpha;
+      targetPitchRef.current = THREE.MathUtils.lerp(targetPitchRef.current, goal.pitch, glideAlpha);
+
+      if (
+        Math.hypot(posXRef.current - goal.x, posZRef.current - goal.z) < 0.25 &&
+        Math.abs(yawDiff) < 0.02
+      ) {
+        posXRef.current = goal.x;
+        posZRef.current = goal.z;
+        targetYawRef.current = goal.yaw;
+        targetPitchRef.current = goal.pitch;
+        glideGoalRef.current = null;
       }
-      const headingRad = Math.atan2(_forward.x, -_forward.z);
+    } else {
+      // 2. First-Person Arrow/Keyboard Turning
+      if (movement.rotateLeft || movement.rotateRight) {
+        const turnSpeed = 1.9 * dt;
+        if (movement.rotateLeft) targetYawRef.current += turnSpeed;
+        if (movement.rotateRight) targetYawRef.current -= turnSpeed;
+      }
+
+      // 3. First-Person Walking & Strafing (WASD / Arrows / D-Pad)
+      const isMovingInput = movement.forward || movement.backward || movement.left || movement.right;
+      if (isMovingInput) {
+        if (followMode) {
+          onBreakFollow();
+        }
+        const yAngle = yawRef.current;
+        _forward.set(-Math.sin(yAngle), 0, -Math.cos(yAngle));
+        _right.set(Math.cos(yAngle), 0, -Math.sin(yAngle));
+
+        _moveDelta.set(0, 0, 0);
+        if (movement.forward) _moveDelta.add(_forward);
+        if (movement.backward) _moveDelta.sub(_forward);
+        if (movement.right) _moveDelta.add(_right);
+        if (movement.left) _moveDelta.sub(_right);
+
+        if (_moveDelta.lengthSq() > 0.0001) {
+          _moveDelta.normalize();
+          playerMoveDirRef.current.copy(_moveDelta);
+          const speed = movement.sprint ? SPRINT_SPEED : WALK_SPEED;
+          const [nx, nz] = clampPlayerXZ(
+            posXRef.current + _moveDelta.x * speed * dt,
+            posZRef.current + _moveDelta.z * speed * dt
+          );
+          posXRef.current = nx;
+          posZRef.current = nz;
+          isWalking = true;
+        }
+      } else if (followMode && followedBugId !== null) {
+        // 4. Grounded First-Person Follow Mode: walk calmly behind grasshopper & track with gaze
+        const bugPos = positionsRef.current.get(followedBugId);
+        if (bugPos) {
+          const dx = bugPos.x - posXRef.current;
+          const dz = bugPos.z - posZRef.current;
+          const horizDist = Math.hypot(dx, dz);
+          const desiredDist = 5.4;
+
+          if (horizDist > desiredDist + 0.4) {
+            const step = Math.min(horizDist - desiredDist, WALK_SPEED * 1.15 * dt);
+            const [nx, nz] = clampPlayerXZ(
+              posXRef.current + (dx / horizDist) * step,
+              posZRef.current + (dz / horizDist) * step
+            );
+            posXRef.current = nx;
+            posZRef.current = nz;
+            isWalking = step > 0.02;
+          }
+
+          if (!isDraggingRef.current && horizDist > 0.15) {
+            const lookYaw = Math.atan2(-dx, -dz);
+            const yawDiff = Math.atan2(
+              Math.sin(lookYaw - targetYawRef.current),
+              Math.cos(lookYaw - targetYawRef.current)
+            );
+            const dy = bugPos.y + 0.35 - currentYRef.current;
+            const lookPitch = THREE.MathUtils.clamp(
+              Math.atan2(dy, Math.max(0.5, horizDist)),
+              MIN_PITCH,
+              MAX_PITCH
+            );
+            const trackAlpha = 1 - Math.exp(-5.0 * dt);
+            targetYawRef.current += yawDiff * trackAlpha;
+            targetPitchRef.current = THREE.MathUtils.lerp(targetPitchRef.current, lookPitch, trackAlpha);
+          }
+        }
+      }
+    }
+
+    // Smooth look damping
+    const lookAlpha = 1 - Math.exp(-18 * dt);
+    const yawStep = Math.atan2(
+      Math.sin(targetYawRef.current - yawRef.current),
+      Math.cos(targetYawRef.current - yawRef.current)
+    );
+    yawRef.current += yawStep * lookAlpha;
+    pitchRef.current = THREE.MathUtils.lerp(pitchRef.current, targetPitchRef.current, lookAlpha);
+
+    // Subtle natural footsteps head-bob while walking on the meadow floor
+    if (isWalking) {
+      walkPhaseRef.current += dt * (movement.sprint ? 11.5 : 8.2);
+      const desiredBob = Math.sin(walkPhaseRef.current) * 0.055;
+      walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, desiredBob, 1 - Math.exp(-12 * dt));
+    } else {
+      walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, 0, 1 - Math.exp(-10 * dt));
+    }
+
+    // Bind camera height tightly to the ground surface directly underfoot
+    const desiredEyeY = getStandingHeight(posXRef.current, posZRef.current, envMode);
+    currentYRef.current = THREE.MathUtils.lerp(
+      currentYRef.current,
+      desiredEyeY,
+      1 - Math.exp(-16 * dt)
+    );
+
+    camera.rotation.order = 'YXZ';
+    camera.position.set(posXRef.current, currentYRef.current + walkBobRef.current, posZRef.current);
+    camera.rotation.set(pitchRef.current, yawRef.current, 0);
+
+    // 5. Smooth Optical FOV Zoom (scroll wheel & zoom slider without lifting off the ground)
+    const persp = camera as THREE.PerspectiveCamera;
+    if (persp.isPerspectiveCamera && fovTargetRef.current !== null) {
+      const targetFov = THREE.MathUtils.clamp(fovTargetRef.current, MIN_FOV, MAX_FOV);
+      const nextFov = THREE.MathUtils.lerp(persp.fov, targetFov, 1 - Math.exp(-12 * dt));
+      if (Math.abs(nextFov - persp.fov) > 0.01) {
+        persp.fov = nextFov;
+        persp.updateProjectionMatrix();
+      }
+      if (Math.abs(nextFov - targetFov) < 0.05) {
+        persp.fov = targetFov;
+        persp.updateProjectionMatrix();
+        fovTargetRef.current = null;
+      }
+    }
+
+    // Focus point slightly ahead of the player so grasshoppers & streamed grass stay richly populated in view
+    const fwdX = -Math.sin(yawRef.current);
+    const fwdZ = -Math.cos(yawRef.current);
+    const focusX = THREE.MathUtils.clamp(posXRef.current + fwdX * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
+    const focusZ = THREE.MathUtils.clamp(posZRef.current + fwdZ * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
+    playerFocusRef.current.set(focusX, getTerrainHeight(focusX, focusZ, envMode), focusZ);
+
+    savedPoseRef.current = {
+      x: posXRef.current,
+      z: posZRef.current,
+      yaw: yawRef.current,
+      pitch: pitchRef.current,
+    };
+
+    // Throttled compass & location sync (~11fps)
+    if (now - lastNavSyncRef.current >= 0.09) {
+      const headingRad = -yawRef.current;
       const prev = lastReportedNavRef.current;
-      const movedSq = (target.x - prev.x) * (target.x - prev.x) + (target.z - prev.z) * (target.z - prev.z);
-      const headingDiff = Math.abs(Math.atan2(Math.sin(headingRad - prev.headingRad), Math.cos(headingRad - prev.headingRad)));
-      if (movedSq > 0.64 || headingDiff > 0.02) {
-        const nextNav = { x: target.x, z: target.z, headingRad };
+      const movedSq =
+        (posXRef.current - prev.x) * (posXRef.current - prev.x) +
+        (posZRef.current - prev.z) * (posZRef.current - prev.z);
+      const headingDiff = Math.abs(
+        Math.atan2(Math.sin(headingRad - prev.headingRad), Math.cos(headingRad - prev.headingRad))
+      );
+      if (movedSq > 0.45 || headingDiff > 0.02) {
+        const nextNav = { x: posXRef.current, z: posZRef.current, headingRad };
         lastReportedNavRef.current = nextNav;
         lastNavSyncRef.current = now;
         onNavUpdate(nextNav);
       }
-    };
-
-    // 1. Landmark / Reset View smooth glide
-    if (glideGoalRef.current) {
-      const goal = glideGoalRef.current;
-      const [gx, gz] = goal.targetXZ;
-      const groundY = getTerrainHeight(gx, gz, envMode);
-      _desiredTarget.set(gx, groundY + 0.35, gz);
-      _desiredCam.set(gx + goal.camOffset[0], groundY + goal.camOffset[1], gz + goal.camOffset[2]);
-      const glide = 1 - Math.pow(0.001, clampedDelta);
-      target.lerp(_desiredTarget, glide);
-      camera.position.lerp(_desiredCam, glide);
-      const camGroundY = getTerrainHeight(camera.position.x, camera.position.z, envMode);
-      if (camera.position.y < camGroundY + 0.8) {
-        camera.position.y = camGroundY + 0.8;
-      }
-      if (target.distanceTo(_desiredTarget) < 0.12 && camera.position.distanceTo(_desiredCam) < 0.2) {
-        target.copy(_desiredTarget);
-        camera.position.copy(_desiredCam);
-        glideGoalRef.current = null;
-      }
-      orbit.update();
-      playerFocusRef.current.copy(target);
-      savedCamPosRef.current = [camera.position.x, camera.position.y, camera.position.z];
-      savedTargetRef.current = [target.x, target.y, target.z];
-      syncCompass();
-      return;
     }
 
-    // 2. 4-Way Ground Movement (W/S, Arrow keys, D-Pad) & Camera Rotation (A/D)
-    const isMoving = movement.forward || movement.backward || movement.left || movement.right;
-    const isRotating = movement.rotateLeft || movement.rotateRight;
-    if (isMoving) {
-      if (followMode) {
-        onBreakFollow();
-      }
-      camera.getWorldDirection(_forward);
-      _forward.y = 0;
-      if (_forward.lengthSq() < 0.0001) {
-        _forward.set(0, 0, -1);
-      } else {
-        _forward.normalize();
-      }
-      _right.crossVectors(_forward, UP_AXIS).normalize();
-
-      const dist = camera.position.distanceTo(target);
-      const moveSpeed = THREE.MathUtils.clamp(dist * 0.78, 7.5, 48) * clampedDelta;
-
-      _moveDelta.set(0, 0, 0);
-      if (movement.forward) _moveDelta.addScaledVector(_forward, moveSpeed);
-      if (movement.backward) _moveDelta.addScaledVector(_forward, -moveSpeed);
-      if (movement.right) _moveDelta.addScaledVector(_right, moveSpeed);
-      if (movement.left) _moveDelta.addScaledVector(_right, -moveSpeed);
-
-      if (_moveDelta.lengthSq() > 0.00001) {
-        playerMoveDirRef.current.copy(_moveDelta).normalize();
-      }
-
-      target.add(_moveDelta);
-      camera.position.add(_moveDelta);
-    }
-
-    if (isRotating) {
-      const rotateSpeed = 1.6 * clampedDelta;
-      const angle = (movement.rotateLeft ? 1 : 0) * rotateSpeed - (movement.rotateRight ? 1 : 0) * rotateSpeed;
-      if (angle !== 0) {
-        _dir.subVectors(camera.position, target);
-        _dir.applyAxisAngle(UP_AXIS, angle);
-        camera.position.copy(target).add(_dir);
-      }
-    }
-
-    // 3. Follow Mode (tracks grasshopper smoothly while preserving user's orbit angle & zoom)
-    if (followMode && followedBugId !== null) {
-      const bugPos = positionsRef.current.get(followedBugId);
-      if (bugPos) {
-        _prevTarget.copy(target);
-        _desiredTarget.set(bugPos.x, bugPos.y + 0.22, bugPos.z);
-        const followAlpha = 1 - Math.pow(0.0002, clampedDelta);
-        target.lerp(_desiredTarget, followAlpha);
-
-        _targetDelta.subVectors(target, _prevTarget);
-        camera.position.add(_targetDelta);
-      }
-    } else {
-      // Keep orbit target anchored to meadow terrain surface across the expanded hills & valleys
-      const clampedX = THREE.MathUtils.clamp(target.x, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
-      const clampedZ = THREE.MathUtils.clamp(target.z, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
-      const clampShiftX = clampedX - target.x;
-      const clampShiftZ = clampedZ - target.z;
-      if (clampShiftX !== 0 || clampShiftZ !== 0) {
-        target.x = clampedX;
-        target.z = clampedZ;
-        camera.position.x += clampShiftX;
-        camera.position.z += clampShiftZ;
-      }
-      const prevTargetY = target.y;
-      const desiredGroundY = getTerrainHeight(target.x, target.z, envMode) + 0.22;
-      target.y = THREE.MathUtils.lerp(target.y, desiredGroundY, 1 - Math.pow(0.002, clampedDelta));
-      // Shift camera vertically with the slope so climbing hills keeps a natural view angle
-      camera.position.y += target.y - prevTargetY;
-    }
-
-    // 4. UI Slider / Button Zoom glide (never fights wheel/orbit)
-    if (zoomTargetRef.current !== null && !isInteracting.current) {
-      _dir.subVectors(camera.position, target);
-      const curDist = _dir.length();
-      const targetDist = THREE.MathUtils.clamp(zoomTargetRef.current, 2.2, 85);
-      const nextDist = THREE.MathUtils.lerp(curDist, targetDist, 1 - Math.pow(0.0005, clampedDelta));
-      if (curDist > 0.001) {
-        _dir.normalize().multiplyScalar(nextDist);
-        camera.position.copy(target).add(_dir);
-      }
-      if (Math.abs(nextDist - targetDist) < 0.03) {
-        zoomTargetRef.current = null;
-      }
-    }
-
-    // 5. Prevent camera from dipping below hillside terrain
-    const camGroundY = getTerrainHeight(camera.position.x, camera.position.z, envMode);
-    if (camera.position.y < camGroundY + 0.65) {
-      camera.position.y = camGroundY + 0.65;
-    }
-
-    orbit.update();
-    playerFocusRef.current.copy(target);
-    savedCamPosRef.current = [camera.position.x, camera.position.y, camera.position.z];
-    savedTargetRef.current = [target.x, target.y, target.z];
-    syncCompass();
-
-    // 6. Sync current distance back to UI slider smoothly (~15fps)
-    if (now - lastUiSyncRef.current > 0.065) {
-      const actualDist = camera.position.distanceTo(target);
-      if (Math.abs(actualDist - zoomDistance) > 0.08) {
-        setZoomDistance(actualDist);
+    // Sync optical zoom FOV back to UI slider (~15fps)
+    if (persp.isPerspectiveCamera && now - lastUiSyncRef.current > 0.065) {
+      if (Math.abs(persp.fov - zoomFov) > 0.15) {
+        setZoomFov(persp.fov);
         lastUiSyncRef.current = now;
       }
     }
@@ -446,7 +588,7 @@ export default function App() {
 
   const [bugCount, setBugCount] = useState(12);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
-  const [zoomDistance, setZoomDistance] = useState(64);
+  const [zoomFov, setZoomFov] = useState(DEFAULT_FOV);
   const [mode, setMode] = useState<'easy' | 'hard'>(initialMode);
   const [envMode, setEnvMode] = useState<EnvironmentMode>(initialEnv);
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(initialTimeOfDay);
@@ -467,23 +609,13 @@ export default function App() {
   const [analyzeVariant, setAnalyzeVariant] = useState(0);
   const analyzeControlsRef = useRef<any>(null);
   const startAtPond = urlParams?.get('goto') === 'pond';
-  const initialTargetXZ: [number, number] = startAtPond ? [POND_CENTER.x, POND_CENTER.z] : [0, 0];
-  const initialCamOffset: [number, number, number] = startAtPond ? [36, 12, 34] : [44, 15, 44];
-  const initialGroundY = getTerrainHeight(initialTargetXZ[0], initialTargetXZ[1], initialEnv);
-  const savedCamPosRef = useRef<[number, number, number]>([
-    initialTargetXZ[0] + initialCamOffset[0],
-    initialGroundY + initialCamOffset[1],
-    initialTargetXZ[1] + initialCamOffset[2],
-  ]);
-  const savedTargetRef = useRef<[number, number, number]>([
-    initialTargetXZ[0],
-    initialGroundY + 0.25,
-    initialTargetXZ[1],
-  ]);
+  const initialPose: PlayerPose = startAtPond ? POND_OVERLOOK_POSE : CLEARING_POSE;
+  const savedPoseRef = useRef<PlayerPose>({ ...initialPose });
+  const initialStandingY = getStandingHeight(initialPose.x, initialPose.z, initialEnv);
   const [navStatus, setNavStatus] = useState<NavStatus>({
-    x: initialTargetXZ[0],
-    z: initialTargetXZ[1],
-    headingRad: -Math.PI / 4,
+    x: initialPose.x,
+    z: initialPose.z,
+    headingRad: -initialPose.yaw,
   });
   const [followMode, setFollowMode] = useState(false);
   const [followedBugId, setFollowedBugId] = useState<number | null>(null);
@@ -493,15 +625,20 @@ export default function App() {
     left: false,
     right: false,
     rotateLeft: false,
-    rotateRight: false
+    rotateRight: false,
+    sprint: false,
   });
   
   // Shared registry for collision detection & live player exploration focus
   const positionsRef = useRef<Map<number, THREE.Vector3>>(new Map());
   const playerFocusRef = useRef(
-    new THREE.Vector3(initialTargetXZ[0], initialGroundY + 0.25, initialTargetXZ[1])
+    new THREE.Vector3(
+      initialPose.x - Math.sin(initialPose.yaw) * 8,
+      getTerrainHeight(initialPose.x, initialPose.z, initialEnv),
+      initialPose.z - Math.cos(initialPose.yaw) * 8
+    )
   );
-  const playerMoveDirRef = useRef(new THREE.Vector3(0, 0, -1));
+  const playerMoveDirRef = useRef(new THREE.Vector3(-Math.sin(initialPose.yaw), 0, -Math.cos(initialPose.yaw)));
   const audioEngineRef = useRef<MeadowAudioEngine | null>(null);
 
   const getAudioEngine = useCallback(() => {
@@ -552,12 +689,19 @@ export default function App() {
     audioEngineRef.current?.playJumpSound(distanceToPlayer, isFlight);
   }, []);
   
-  // Shared interaction & camera glide refs
-  const isInteractingRef = useRef(false);
-  const zoomTargetRef = useRef<number | null>(null);
+  // Shared camera zoom & landmark glide refs
+  const fovTargetRef = useRef<number | null>(null);
   const glideGoalRef = useRef<CameraGlideGoal | null>(null);
   const enterAnalyzeMode = () => {
-    setMovement({ forward: false, backward: false, left: false, right: false, rotateLeft: false, rotateRight: false });
+    setMovement({
+      forward: false,
+      backward: false,
+      left: false,
+      right: false,
+      rotateLeft: false,
+      rotateRight: false,
+      sprint: false,
+    });
     setAnalyzeModel(mode === 'easy' ? 'classic' : 'lubber');
     setAnalyzeVariant(0);
     setAnalyzeMode(true);
@@ -572,22 +716,24 @@ export default function App() {
     setAnalyzeVariant(0);
   };
 
-  const applyUiZoom = (nextDist: number) => {
-    const clamped = THREE.MathUtils.clamp(nextDist, 2.2, 85);
-    zoomTargetRef.current = clamped;
-    setZoomDistance(clamped);
+  const applyUiZoom = (nextFov: number) => {
+    const clamped = THREE.MathUtils.clamp(nextFov, MIN_FOV, MAX_FOV);
+    fovTargetRef.current = clamped;
+    setZoomFov(clamped);
   };
 
   const handleResetView = () => {
     setFollowMode(false);
-    zoomTargetRef.current = null;
-    glideGoalRef.current = { targetXZ: [0, 0], camOffset: [44, 15, 44] };
+    fovTargetRef.current = DEFAULT_FOV;
+    setZoomFov(DEFAULT_FOV);
+    glideGoalRef.current = { ...CLEARING_POSE };
   };
 
   const handleVisitPond = () => {
     setFollowMode(false);
-    zoomTargetRef.current = null;
-    glideGoalRef.current = { targetXZ: [POND_CENTER.x, POND_CENTER.z], camOffset: [36, 12, 34] };
+    fovTargetRef.current = DEFAULT_FOV;
+    setZoomFov(DEFAULT_FOV);
+    glideGoalRef.current = { ...POND_OVERLOOK_POSE };
   };
 
   const handleNextBug = () => {
@@ -609,17 +755,18 @@ export default function App() {
     };
   }, [analyzeMode]);
 
-  // Keyboard controls (W/S & Arrow keys to move, A/D to rotate camera, R to reset camera view)
+  // First-person keyboard controls (WASD walk/strafe, Shift fast walk, Arrow keys move/turn, R reset)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (analyzeMode || e.metaKey || e.ctrlKey || e.altKey) return;
       switch (e.key.toLowerCase()) {
         case 'w': case 'arrowup': setMovement(m => ({ ...m, forward: true })); break;
         case 's': case 'arrowdown': setMovement(m => ({ ...m, backward: true })); break;
-        case 'arrowleft': setMovement(m => ({ ...m, left: true })); break;
-        case 'arrowright': setMovement(m => ({ ...m, right: true })); break;
-        case 'a': setMovement(m => ({ ...m, rotateLeft: true })); break;
-        case 'd': setMovement(m => ({ ...m, rotateRight: true })); break;
+        case 'a': setMovement(m => ({ ...m, left: true })); break;
+        case 'd': setMovement(m => ({ ...m, right: true })); break;
+        case 'arrowleft': setMovement(m => ({ ...m, rotateLeft: true })); break;
+        case 'arrowright': setMovement(m => ({ ...m, rotateRight: true })); break;
+        case 'shift': setMovement(m => ({ ...m, sprint: true })); break;
         case 'r': handleResetView(); break;
       }
     };
@@ -627,14 +774,23 @@ export default function App() {
       switch (e.key.toLowerCase()) {
         case 'w': case 'arrowup': setMovement(m => ({ ...m, forward: false })); break;
         case 's': case 'arrowdown': setMovement(m => ({ ...m, backward: false })); break;
-        case 'arrowleft': setMovement(m => ({ ...m, left: false })); break;
-        case 'arrowright': setMovement(m => ({ ...m, right: false })); break;
-        case 'a': setMovement(m => ({ ...m, rotateLeft: false })); break;
-        case 'd': setMovement(m => ({ ...m, rotateRight: false })); break;
+        case 'a': setMovement(m => ({ ...m, left: false })); break;
+        case 'd': setMovement(m => ({ ...m, right: false })); break;
+        case 'arrowleft': setMovement(m => ({ ...m, rotateLeft: false })); break;
+        case 'arrowright': setMovement(m => ({ ...m, rotateRight: false })); break;
+        case 'shift': setMovement(m => ({ ...m, sprint: false })); break;
       }
     };
     const handleBlur = () => {
-      setMovement({ forward: false, backward: false, left: false, right: false, rotateLeft: false, rotateRight: false });
+      setMovement({
+        forward: false,
+        backward: false,
+        left: false,
+        right: false,
+        rotateLeft: false,
+        rotateRight: false,
+        sprint: false,
+      });
     };
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
@@ -909,10 +1065,10 @@ export default function App() {
         <XR store={store}>
           {!analyzeMode ? (
             <>
-              <CameraRig
-                zoomDistance={zoomDistance}
-                setZoomDistance={setZoomDistance}
-                zoomTargetRef={zoomTargetRef}
+              <FirstPersonRig
+                zoomFov={zoomFov}
+                setZoomFov={setZoomFov}
+                fovTargetRef={fovTargetRef}
                 glideGoalRef={glideGoalRef}
                 followMode={followMode}
                 followedBugId={followedBugId}
@@ -920,9 +1076,7 @@ export default function App() {
                 positionsRef={positionsRef}
                 movement={movement}
                 envMode={envMode}
-                isInteracting={isInteractingRef}
-                savedCamPosRef={savedCamPosRef}
-                savedTargetRef={savedTargetRef}
+                savedPoseRef={savedPoseRef}
                 playerFocusRef={playerFocusRef}
                 playerMoveDirRef={playerMoveDirRef}
                 onNavUpdate={setNavStatus}
@@ -933,23 +1087,12 @@ export default function App() {
                 positionsRef={positionsRef}
                 envMode={envMode}
               />
-              <PerspectiveCamera makeDefault position={savedCamPosRef.current} fov={50} far={1400} />
-              <OrbitControls 
+              <PerspectiveCamera
                 makeDefault
-                target={savedTargetRef.current}
-                enableDamping 
-                dampingFactor={0.08}
-                minDistance={2.2}
-                maxDistance={85}
-                minPolarAngle={0.12}
-                maxPolarAngle={Math.PI / 2 - 0.02}
-                enableZoom={true}
-                enableRotate={true}
-                enablePan={true}
-                screenSpacePanning={false}
-                rotateSpeed={0.8}
-                panSpeed={1.1}
-                zoomSpeed={1.1}
+                position={[initialPose.x, initialStandingY, initialPose.z]}
+                fov={DEFAULT_FOV}
+                near={0.15}
+                far={1400}
               />
             </>
           ) : (
@@ -1307,13 +1450,13 @@ export default function App() {
             )}
           </div>
 
-          {/* Zoom Bar - Moved under the control box for a cleaner left-side grouping */}
+          {/* Optical FOV Zoom Bar */}
           {!controlsCollapsed && (
             <div 
               className="bg-white/80 backdrop-blur-md p-2 py-4 rounded-full shadow-xl border border-white/50 flex flex-col items-center gap-4 w-10"
             >
               <button 
-                onClick={() => applyUiZoom(zoomDistance - 8)}
+                onClick={() => applyUiZoom(zoomFov - 6)}
                 className="p-1.5 hover:bg-lime-100 rounded-full transition-colors text-slate-600 hover:text-lime-700"
                 title="Zoom In"
               >
@@ -1323,18 +1466,18 @@ export default function App() {
               <div className="h-32 w-1 relative flex items-center justify-center">
                 <input 
                   type="range" 
-                  min="2.2" 
-                  max="85" 
-                  step="0.2" 
-                  value={87.2 - THREE.MathUtils.clamp(zoomDistance, 2.2, 85)} 
-                  onChange={(e) => applyUiZoom(87.2 - parseFloat(e.target.value))}
+                  min={MIN_FOV} 
+                  max={MAX_FOV} 
+                  step="0.5" 
+                  value={MIN_FOV + MAX_FOV - THREE.MathUtils.clamp(zoomFov, MIN_FOV, MAX_FOV)} 
+                  onChange={(e) => applyUiZoom(MIN_FOV + MAX_FOV - parseFloat(e.target.value))}
                   className="absolute w-28 -rotate-90 cursor-pointer accent-lime-600 appearance-none bg-slate-200 h-1 rounded-full"
                   style={{ transformOrigin: 'center' }}
                 />
               </div>
 
               <button 
-                onClick={() => applyUiZoom(zoomDistance + 8)}
+                onClick={() => applyUiZoom(zoomFov + 6)}
                 className="p-1.5 hover:bg-lime-100 rounded-full transition-colors text-slate-600 hover:text-lime-700"
                 title="Zoom Out"
               >
@@ -1513,14 +1656,14 @@ export default function App() {
             onPointerLeave={() => setMovement(m => ({ ...m, left: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, left: false }))}
             className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.left ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Move Left (Left Arrow)"
+            title="Walk Left (A)"
           >
             <ArrowLeft size={20} />
           </button>
           <button 
             onClick={handleResetView}
             className="p-2.5 sm:p-3 rounded-2xl bg-slate-100 text-slate-600 hover:bg-lime-100 hover:text-lime-700 active:scale-95 transition-all"
-            title="Reset Camera View (R)"
+            title="Return to Clearing (R)"
           >
             <LocateFixed size={18} />
           </button>
@@ -1530,7 +1673,7 @@ export default function App() {
             onPointerLeave={() => setMovement(m => ({ ...m, right: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, right: false }))}
             className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.right ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Move Right (Right Arrow)"
+            title="Walk Right (D)"
           >
             <ArrowRight size={20} />
           </button>
@@ -1542,7 +1685,7 @@ export default function App() {
             onPointerLeave={() => setMovement(m => ({ ...m, backward: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, backward: false }))}
             className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.backward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Move Backward (S / Down)"
+            title="Walk Backward (S / Down)"
           >
             <ArrowDown size={20} />
           </button>
@@ -1552,12 +1695,12 @@ export default function App() {
         <div className="hidden sm:flex items-center gap-2.5 text-slate-500 bg-white/70 backdrop-blur-sm px-3.5 py-1.5 rounded-full border border-white/40 shadow-sm">
           <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider">
             <Move size={11} className="text-lime-600" />
-            Drag: Orbit • Right-Drag: Pan
+            Drag: Look • WASD: Walk • Shift: Fast
           </div>
           <div className="w-px h-3 bg-slate-300" />
           <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider">
             <ZoomIn size={11} className="text-lime-600" />
-            Scroll: Zoom • W/S: Move • A/D: Rotate
+            Scroll: Zoom • Arrows: Move/Turn
           </div>
         </div>
       </div>
