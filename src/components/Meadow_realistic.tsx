@@ -460,7 +460,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       slopeBlend: number,
       yOffset: number
     ) => {
-      if (isInsidePond(x, z, 0.35) || getDistanceToFootpath(x, z) < 1.15) {
+      if (isInsidePond(x, z, 0.35) || getDistanceToFootpath(x, z) < 2.1) {
         scratch.pos.set(x, -50, z);
         scratch.quat.identity();
         scratch.scl.set(0, 0, 0);
