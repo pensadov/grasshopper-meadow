@@ -9,6 +9,7 @@ import {
   POND_WATER_Y,
   getPondRadiusAtAngle,
   getTerrainMeshHeight,
+  getDistanceToFootpath,
 } from './terrainUtils';
 import { mulberry32, applyMeadowWind } from './meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from '../utils/device';
@@ -104,7 +105,7 @@ function createFootpathGeometry(envMode: EnvironmentMode): THREE.BufferGeometry 
       const wx = pt.x + perpX * f * halfWidth;
       const wz = pt.z + perpZ * f * halfWidth;
       const groundY = getTerrainMeshHeight(wx, wz, envMode);
-      const lift = Math.abs(f) >= 0.99 ? 0.025 : 0.065;
+      const lift = Math.abs(f) >= 0.99 ? 0.012 : 0.032;
 
       positions.push(wx, groundY + lift, wz);
 
@@ -371,6 +372,7 @@ function createPondShoreAssets(envMode: EnvironmentMode) {
     const shoreR = getPondRadiusAtAngle(theta) * (0.94 + rng() * 0.18);
     const x = POND_CENTER.x + Math.cos(theta) * shoreR;
     const z = POND_CENTER.z + Math.sin(theta) * shoreR;
+    if (getDistanceToFootpath(x, z) < 2.15) continue;
     const y = getTerrainMeshHeight(x, z, envMode);
 
     const rad = 0.25 + rng() * 0.65;
@@ -424,6 +426,7 @@ function createPondShoreAssets(envMode: EnvironmentMode) {
     for (let s = 0; s < stalks; s++) {
       const sx = cx + (rng() - 0.5) * 2.2;
       const sz = cz + (rng() - 0.5) * 2.2;
+      if (getDistanceToFootpath(sx, sz) < 2.3) continue;
       const sy = Math.min(getTerrainMeshHeight(sx, sz, envMode), waterY);
       const h = 1.35 + rng() * 0.95;
 
@@ -619,8 +622,8 @@ export const MeadowLandmarks: React.FC<MeadowLandmarksProps> = React.memo(
         transparent: true,
         depthWrite: false,
         polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
         envMapIntensity: 0,
       });
       footpathMat.customProgramCacheKey = () => 'meadow-footpath-alpha-v1';
