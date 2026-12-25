@@ -680,6 +680,7 @@ export const MeadowLandmarks: React.FC<MeadowLandmarksProps> = React.memo(
         uniforms: waterUniforms,
         vertexShader: WATER_VERTEX_SHADER,
         fragmentShader: WATER_FRAGMENT_SHADER,
+        precision: 'highp',
         transparent: true,
         depthWrite: false,
       });
