@@ -95,6 +95,7 @@ interface GrasshopperProps {
   envMode?: EnvironmentMode;
   paused?: boolean;
   playerFocusRef?: React.MutableRefObject<THREE.Vector3>;
+  playerPosRef?: React.MutableRefObject<THREE.Vector3>;
   playerMoveDirRef?: React.MutableRefObject<THREE.Vector3>;
   isFollowed?: boolean;
   onJumpSound?: (distanceToPlayer: number, isFlight: boolean) => void;
@@ -115,6 +116,7 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
   envMode = 'basic',
   paused = false,
   playerFocusRef,
+  playerPosRef,
   playerMoveDirRef,
   isFollowed = false,
   onJumpSound
@@ -138,13 +140,12 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
   const frontRightLegRef = useRef<THREE.Group>(null);
   const frontLeftLegRef = useRef<THREE.Group>(null);
   const antennaeRef = useRef<THREE.Group>(null);
-  const clickRingRef = useRef<THREE.Mesh>(null);
   const [behavior, setBehavior] = useState<BehaviorState>('IDLE');
   const [isFlying, setIsFlying] = useState(false);
   const isJumping = behavior === 'JUMPING';
+  const isJumpingRef = useRef(false);
   const isJumpPending = useRef(false);
   const [hovered, setHovered] = useState(false);
-  const [clickScale, setClickScale] = useState(0);
   const jumpStartTime = useRef(0);
   const lastFrameTime = useRef(0);
   const lastRelocateCheckRef = useRef(-0.4 + (id % 10) * 0.04);
@@ -177,8 +178,12 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
 
   const jumpDistance = useRef(0);
 
-  const jump = (isUserInitiated = false, triggerFlight = false) => {
-    if (isJumping || !groupRef.current || !jumpingEnabled) {
+  const jump = (
+    isUserInitiated = false,
+    triggerFlight = false,
+    evadeFrom?: { x: number; z: number }
+  ) => {
+    if (isJumping || isJumpingRef.current || !groupRef.current || !jumpingEnabled) {
       isJumpPending.current = false;
       return;
     }
@@ -204,7 +209,7 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
     // Occasionally drift toward a nearby shade perimeter during regular hops
     let seekingShade = false;
     let targetShade: { pos: number[]; radius: number } | null = null;
-    if (!isUserInitiated && !triggerFlight && shadeSpots.length > 0 && Math.random() > 0.9) {
+    if (!isUserInitiated && !triggerFlight && !evadeFrom && shadeSpots.length > 0 && Math.random() > 0.9) {
       const nearbySpots = shadeSpots.filter((spot) => {
         const dx = spot.pos[0] - initialPos.current.x;
         const dz = spot.pos[2] - initialPos.current.z;
@@ -225,7 +230,20 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
       let candX: number;
       let candZ: number;
 
-      if (triggerFlight) {
+      if (evadeFrom) {
+        // Spring briskly away from the player's footsteps with a natural sideward scatter
+        const dxAway = initialPos.current.x - evadeFrom.x;
+        const dzAway = initialPos.current.z - evadeFrom.z;
+        const baseAway =
+          Math.hypot(dxAway, dzAway) > 0.05
+            ? Math.atan2(dxAway, dzAway)
+            : currentRot + (Math.random() - 0.5) * 1.2;
+        const scatter = (Math.random() - 0.5) * 1.3 + (attempt > 2 ? (attempt % 2 === 0 ? 0.65 : -0.65) : 0);
+        forwardAngle = baseAway + scatter;
+        distance = triggerFlight ? 8.5 + Math.random() * 5.5 : 3.4 + Math.random() * 2.6;
+        candX = initialPos.current.x + Math.sin(forwardAngle) * distance;
+        candZ = initialPos.current.z + Math.cos(forwardAngle) * distance;
+      } else if (triggerFlight) {
         // Longer, sweeping aerial flight across the meadow
         const spread = 2.6;
         forwardAngle = currentRot + (Math.random() - 0.5) * spread + attempt * 0.7;
@@ -297,7 +315,10 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
         }
       } else {
         const flightBonus = triggerFlight ? Math.min(distance * 0.35, 5.5) : 0;
-        const score = Math.min(nearestDist, 7.5) + flightBonus + Math.random() * 1.4;
+        const evadeBonus = evadeFrom
+          ? Math.min(Math.hypot(candX - evadeFrom.x, candZ - evadeFrom.z), 8.0) * 1.4
+          : 0;
+        const score = Math.min(nearestDist, 7.5) + flightBonus + evadeBonus + Math.random() * 1.4;
         if (score > bestScore) {
           bestScore = score;
           finalTargetX = candX;
@@ -334,14 +355,17 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
     targetRotation.current = finalForwardAngle;
     groupRef.current.rotation.y = finalForwardAngle;
     
+    isJumpingRef.current = true;
     setBehavior('JUMPING');
     isJumpPending.current = false;
     jumpStartTime.current = lastFrameTime.current;
 
     if (onJumpSoundRef.current) {
+      const soundRefX = playerPosRef?.current.x ?? centerX;
+      const soundRefZ = playerPosRef?.current.z ?? centerZ;
       const distToPlayer = Math.hypot(
-        initialPos.current.x - centerX,
-        initialPos.current.z - centerZ
+        initialPos.current.x - soundRefX,
+        initialPos.current.z - soundRefZ
       );
       onJumpSoundRef.current(distToPlayer, triggerFlight);
     }
@@ -386,17 +410,21 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
     // Update shared position registry EVERY frame so tracking is smooth
     allPositions.current.set(id, groupRef.current.position);
 
-    // Handle click ring animation
-    if (clickRingRef.current && clickScale > 0) {
-      setClickScale(prev => Math.max(0, prev - 0.05));
-      clickRingRef.current.scale.set(1 + (1 - clickScale) * 3, 1 + (1 - clickScale) * 3, 1);
-      if (clickRingRef.current.material instanceof THREE.MeshBasicMaterial) {
-        clickRingRef.current.material.opacity = clickScale * 0.5;
-      }
-      clickRingRef.current.visible = clickScale > 0;
-    }
-
     const activeEnv = envModeRef.current;
+
+    // Jump briskly out of the way if the player walks right up to / on top of this grasshopper
+    if (behavior !== 'JUMPING' && !isJumpingRef.current && jumpingEnabled && !isJumpPending.current && playerPosRef) {
+      const playerX = playerPosRef.current.x;
+      const playerZ = playerPosRef.current.z;
+      const distSqToFeet =
+        (groupRef.current.position.x - playerX) * (groupRef.current.position.x - playerX) +
+        (groupRef.current.position.z - playerZ) * (groupRef.current.position.z - playerZ);
+      if (distSqToFeet < 2.25 * 2.25) {
+        const startledFlight = Math.random() < 0.22;
+        jump(false, startledFlight, { x: playerX, z: playerZ });
+        return;
+      }
+    }
 
     if (behavior === 'JUMPING') {
       const elapsed = state.clock.getElapsedTime() - jumpStartTime.current;
@@ -465,6 +493,7 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
           scale,
           activeEnv
         );
+        isJumpingRef.current = false;
         setBehavior('IDLE');
         setIsFlying(false);
         isFlightActive.current = false;
@@ -625,24 +654,12 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
       ref={groupRef} 
       scale={scale}
     >
-      {/* Click Feedback Ring */}
-      <mesh 
-        ref={clickRingRef}
-        rotation={[-Math.PI / 2, 0, 0]} 
-        position={[0, 0.05, 0]}
-        visible={false}
-      >
-        <ringGeometry args={[0.4, 0.5, 32]} />
-        <meshBasicMaterial color="#84cc16" transparent opacity={0.5} side={THREE.DoubleSide} />
-      </mesh>
-
       {/* Invisible hit box for easier clicking - must be visible for raycaster */}
       <mesh 
         visible={true}
         position={[0, 0.5, 0]}
         onPointerDown={(e) => {
           e.stopPropagation();
-          setClickScale(1);
           jump(true);
         }}
         onPointerOver={(e) => {

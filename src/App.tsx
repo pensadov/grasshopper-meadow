@@ -157,6 +157,7 @@ const FirstPersonRig = ({
   envMode,
   savedPoseRef,
   playerFocusRef,
+  playerPosRef,
   playerMoveDirRef,
   onNavUpdate,
 }: {
@@ -172,6 +173,7 @@ const FirstPersonRig = ({
   envMode: EnvironmentMode;
   savedPoseRef: React.MutableRefObject<PlayerPose>;
   playerFocusRef: React.MutableRefObject<THREE.Vector3>;
+  playerPosRef: React.MutableRefObject<THREE.Vector3>;
   playerMoveDirRef: React.MutableRefObject<THREE.Vector3>;
   onNavUpdate: (nav: NavStatus) => void;
 }) => {
@@ -436,6 +438,7 @@ const FirstPersonRig = ({
     const focusX = THREE.MathUtils.clamp(posXRef.current + fwdX * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
     const focusZ = THREE.MathUtils.clamp(posZRef.current + fwdZ * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
     playerFocusRef.current.set(focusX, getTerrainMeshHeight(focusX, focusZ, envMode), focusZ);
+    playerPosRef.current.set(posXRef.current, currentYRef.current - EYE_HEIGHT, posZRef.current);
 
     savedPoseRef.current = {
       x: posXRef.current,
@@ -637,6 +640,13 @@ export default function App() {
       initialPose.x - Math.sin(initialPose.yaw) * 8,
       getTerrainHeight(initialPose.x, initialPose.z, initialEnv),
       initialPose.z - Math.cos(initialPose.yaw) * 8
+    )
+  );
+  const playerPosRef = useRef(
+    new THREE.Vector3(
+      initialPose.x,
+      getTerrainMeshHeight(initialPose.x, initialPose.z, initialEnv),
+      initialPose.z
     )
   );
   const playerMoveDirRef = useRef(new THREE.Vector3(-Math.sin(initialPose.yaw), 0, -Math.cos(initialPose.yaw)));
@@ -1079,6 +1089,7 @@ export default function App() {
                 envMode={envMode}
                 savedPoseRef={savedPoseRef}
                 playerFocusRef={playerFocusRef}
+                playerPosRef={playerPosRef}
                 playerMoveDirRef={playerMoveDirRef}
                 onNavUpdate={setNavStatus}
               />
@@ -1147,6 +1158,7 @@ export default function App() {
                   envMode={envMode}
                   paused={analyzeMode}
                   playerFocusRef={playerFocusRef}
+                  playerPosRef={playerPosRef}
                   playerMoveDirRef={playerMoveDirRef}
                   isFollowed={followMode && followedBugId === gh.id}
                   onJumpSound={handleJumpSound}
