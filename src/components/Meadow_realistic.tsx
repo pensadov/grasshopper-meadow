@@ -1,7 +1,14 @@
 import React, { useMemo, useRef, useEffect } from 'react';
 import { useThree, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { getTerrainHeight, getTerrainNormal, WORLD_TERRAIN_SIZE } from './terrainUtils';
+import {
+  getTerrainHeight,
+  getTerrainNormal,
+  WORLD_TERRAIN_SIZE,
+  getPondNormalizedDist,
+  isInsidePond,
+  getDistanceToFootpath,
+} from './terrainUtils';
 import { IS_MOBILE_DEVICE } from '../utils/device';
 import { TimeOfDay, TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
 import { MeadowSky } from './MeadowSky';
@@ -193,6 +200,8 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       const meadowCol = new THREE.Color('#dce9c4');
       const crestCol = new THREE.Color('#f4eed2');
       const warmPatchCol = new THREE.Color('#e6e2b4');
+      const shoreSandCol = new THREE.Color('#c2b287');
+      const pondBedCol = new THREE.Color('#74775a');
       const tmpCol = new THREE.Color();
 
       for (let i = 0; i < tPos.count; i++) {
@@ -215,6 +224,18 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         if (drift > 0.52) {
           tmpCol.lerp(warmPatchCol, THREE.MathUtils.clamp((drift - 0.52) * 0.9, 0, 0.35));
         }
+
+        // Warm sandy shore & pebbly bed around the Valley Pond
+        const pondNorm = getPondNormalizedDist(x, z);
+        if (pondNorm < 1.32) {
+          const shoreBlend = 1 - THREE.MathUtils.smoothstep(pondNorm, 0.92, 1.32);
+          tmpCol.lerp(shoreSandCol, shoreBlend * 0.72);
+          if (pondNorm < 1.0) {
+            const bedBlend = 1 - THREE.MathUtils.smoothstep(pondNorm, 0.2, 0.98);
+            tmpCol.lerp(pondBedCol, bedBlend * 0.8);
+          }
+        }
+
         tColors[i * 3] = tmpCol.r;
         tColors[i * 3 + 1] = tmpCol.g;
         tColors[i * 3 + 2] = tmpCol.b;
@@ -438,6 +459,13 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       slopeBlend: number,
       yOffset: number
     ) => {
+      if (isInsidePond(x, z, 0.35) || getDistanceToFootpath(x, z) < 1.15) {
+        scratch.pos.set(x, -50, z);
+        scratch.quat.identity();
+        scratch.scl.set(0, 0, 0);
+        scratch.matrix.compose(scratch.pos, scratch.quat, scratch.scl);
+        return;
+      }
       const y = getTerrainHeight(x, z, 'realistic') + yOffset;
       getTerrainNormal(x, z, 'realistic', scratch.normal);
       scratch.slopeQuat.setFromUnitVectors(UP_VEC, scratch.normal);

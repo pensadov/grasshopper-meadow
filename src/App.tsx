@@ -12,8 +12,17 @@ import { Grasshopper } from './components/Grasshopper';
 import { Meadow } from './components/Meadow';
 import { MeadowRealistic } from './components/Meadow_realistic';
 import { MeadowWildlife } from './components/MeadowWildlife';
+import { MeadowLandmarks } from './components/MeadowLandmarks';
 import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/AnalyzeMode';
-import { EnvironmentMode, getTerrainHeight, WORLD_WALK_BOUND } from './components/terrainUtils';
+import {
+  EnvironmentMode,
+  getTerrainHeight,
+  WORLD_WALK_BOUND,
+  LANDMARK_LOCATIONS,
+  POND_CENTER,
+  isInsidePond,
+  getDistanceToFootpath,
+} from './components/terrainUtils';
 import { mulberry32 } from './components/meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from './utils/device';
 import { TimeOfDay, TIME_OF_DAY_ORDER, TIME_OF_DAY_PRESETS } from './utils/atmosphere';
@@ -22,7 +31,7 @@ import {
   ZoomIn, ZoomOut, RotateCcw, Bug, Zap, ZapOff, Leaf, Eye,
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses, Flame, Trees, Box,
   ChevronUp, ChevronDown, LocateFixed, Shuffle, Move, Microscope,
-  Volume2, VolumeX, Sun, Sunrise, Sunset, Moon
+  Volume2, VolumeX, Sun, Sunrise, Sunset, Moon, Compass, Waves, Home
 } from 'lucide-react';
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
@@ -34,6 +43,17 @@ const _desiredCam = new THREE.Vector3();
 const _desiredTarget = new THREE.Vector3();
 const _prevTarget = new THREE.Vector3();
 const _targetDelta = new THREE.Vector3();
+
+type CameraGlideGoal = {
+  targetXZ: [number, number];
+  camOffset: [number, number, number];
+};
+
+type NavStatus = {
+  x: number;
+  z: number;
+  headingRad: number;
+};
 
 const SHADE_SPOTS = (() => {
   const spots = [
@@ -47,12 +67,13 @@ const SHADE_SPOTS = (() => {
 
   // Deterministically scatter additional rocks and fern clusters across the outer hills & valleys
   const rng = mulberry32(42073);
-  const extraCount = 30;
+  const extraCount = 32;
   for (let i = 0; i < extraCount; i++) {
     const angle = (i / extraCount) * Math.PI * 2 + (rng() - 0.5) * 0.35;
     const radius = 44 + Math.sqrt((i + 0.5) / extraCount) * 195 + (rng() - 0.5) * 18;
     const x = THREE.MathUtils.clamp(Math.cos(angle) * radius, -238, 238);
     const z = THREE.MathUtils.clamp(Math.sin(angle) * radius, -238, 238);
+    if (isInsidePond(x, z, 4.5) || getDistanceToFootpath(x, z) < 3.8) continue;
     const spotRadius = 2.8 + rng() * 2.2;
     const type = rng() < 0.45 ? 'rock' : 'leaf';
     spots.push({ pos: [x, 0, z], radius: spotRadius, type });
@@ -69,12 +90,12 @@ type MovementState = {
   rotateRight: boolean;
 };
 
-// Unified camera controller for Orbit, Pan, Zoom, 4-way movement, Follow Cam, and Terrain clamping
+// Unified camera controller for Orbit, Pan, Zoom, 4-way movement, Follow Cam, Landmark glide, and Terrain clamping
 const CameraRig = ({
   zoomDistance,
   setZoomDistance,
   zoomTargetRef,
-  resetViewRef,
+  glideGoalRef,
   followMode,
   followedBugId,
   onBreakFollow,
@@ -85,12 +106,13 @@ const CameraRig = ({
   savedCamPosRef,
   savedTargetRef,
   playerFocusRef,
-  playerMoveDirRef
+  playerMoveDirRef,
+  onNavUpdate
 }: {
   zoomDistance: number;
   setZoomDistance: (v: number) => void;
   zoomTargetRef: React.MutableRefObject<number | null>;
-  resetViewRef: React.MutableRefObject<boolean>;
+  glideGoalRef: React.MutableRefObject<CameraGlideGoal | null>;
   followMode: boolean;
   followedBugId: number | null;
   onBreakFollow: () => void;
@@ -102,9 +124,12 @@ const CameraRig = ({
   savedTargetRef: React.MutableRefObject<[number, number, number]>;
   playerFocusRef: React.MutableRefObject<THREE.Vector3>;
   playerMoveDirRef: React.MutableRefObject<THREE.Vector3>;
+  onNavUpdate: (nav: NavStatus) => void;
 }) => {
   const { camera, controls, gl } = useThree();
   const lastUiSyncRef = useRef(0);
+  const lastNavSyncRef = useRef(0);
+  const lastReportedNavRef = useRef<NavStatus>({ x: 0, z: 0, headingRad: -Math.PI / 4 });
 
   // Track OrbitControls interactions and cancel automated glides when user grabs camera
   useEffect(() => {
@@ -113,7 +138,7 @@ const CameraRig = ({
     const onStart = () => {
       isInteracting.current = true;
       zoomTargetRef.current = null;
-      resetViewRef.current = false;
+      glideGoalRef.current = null;
     };
     const onEnd = () => {
       isInteracting.current = false;
@@ -124,42 +149,71 @@ const CameraRig = ({
       orbit.removeEventListener('start', onStart);
       orbit.removeEventListener('end', onEnd);
     };
-  }, [controls, isInteracting, resetViewRef, zoomTargetRef]);
+  }, [controls, isInteracting, glideGoalRef, zoomTargetRef]);
 
   // Cancel UI zoom target when user scrolls mouse wheel directly on canvas
   useEffect(() => {
     const dom = gl.domElement;
     const onWheel = () => {
       zoomTargetRef.current = null;
-      resetViewRef.current = false;
+      glideGoalRef.current = null;
     };
     dom.addEventListener('wheel', onWheel, { passive: true });
     return () => dom.removeEventListener('wheel', onWheel);
-  }, [gl, resetViewRef, zoomTargetRef]);
+  }, [gl, glideGoalRef, zoomTargetRef]);
 
   useFrame((state, delta) => {
     if (!controls || gl.xr.isPresenting) return;
     const orbit = controls as any;
     const target: THREE.Vector3 = orbit.target;
     const clampedDelta = Math.min(delta, 0.1);
+    const now = state.clock.getElapsedTime();
 
-    // 1. Reset View smooth glide
-    if (resetViewRef.current) {
-      const groundY = getTerrainHeight(0, 0, envMode);
-      _desiredTarget.set(0, groundY + 0.25, 0);
-      _desiredCam.set(44, groundY + 15, 44);
+    const syncCompass = () => {
+      if (now - lastNavSyncRef.current < 0.09) return;
+      camera.getWorldDirection(_forward);
+      _forward.y = 0;
+      if (_forward.lengthSq() < 0.0001) {
+        _forward.set(0, 0, -1);
+      } else {
+        _forward.normalize();
+      }
+      const headingRad = Math.atan2(_forward.x, -_forward.z);
+      const prev = lastReportedNavRef.current;
+      const movedSq = (target.x - prev.x) * (target.x - prev.x) + (target.z - prev.z) * (target.z - prev.z);
+      const headingDiff = Math.abs(Math.atan2(Math.sin(headingRad - prev.headingRad), Math.cos(headingRad - prev.headingRad)));
+      if (movedSq > 0.64 || headingDiff > 0.02) {
+        const nextNav = { x: target.x, z: target.z, headingRad };
+        lastReportedNavRef.current = nextNav;
+        lastNavSyncRef.current = now;
+        onNavUpdate(nextNav);
+      }
+    };
+
+    // 1. Landmark / Reset View smooth glide
+    if (glideGoalRef.current) {
+      const goal = glideGoalRef.current;
+      const [gx, gz] = goal.targetXZ;
+      const groundY = getTerrainHeight(gx, gz, envMode);
+      _desiredTarget.set(gx, groundY + 0.35, gz);
+      _desiredCam.set(gx + goal.camOffset[0], groundY + goal.camOffset[1], gz + goal.camOffset[2]);
       const glide = 1 - Math.pow(0.001, clampedDelta);
       target.lerp(_desiredTarget, glide);
       camera.position.lerp(_desiredCam, glide);
-      if (target.distanceTo(_desiredTarget) < 0.05 && camera.position.distanceTo(_desiredCam) < 0.08) {
+      const camGroundY = getTerrainHeight(camera.position.x, camera.position.z, envMode);
+      if (camera.position.y < camGroundY + 0.8) {
+        camera.position.y = camGroundY + 0.8;
+      }
+      if (target.distanceTo(_desiredTarget) < 0.12 && camera.position.distanceTo(_desiredCam) < 0.2) {
         target.copy(_desiredTarget);
         camera.position.copy(_desiredCam);
-        resetViewRef.current = false;
+        glideGoalRef.current = null;
       }
       orbit.update();
       playerFocusRef.current.copy(target);
       savedCamPosRef.current = [camera.position.x, camera.position.y, camera.position.z];
       savedTargetRef.current = [target.x, target.y, target.z];
+      syncCompass();
       return;
     }
 
@@ -262,9 +316,9 @@ const CameraRig = ({
     playerFocusRef.current.copy(target);
     savedCamPosRef.current = [camera.position.x, camera.position.y, camera.position.z];
     savedTargetRef.current = [target.x, target.y, target.z];
+    syncCompass();
 
     // 6. Sync current distance back to UI slider smoothly (~15fps)
-    const now = state.clock.getElapsedTime();
     if (now - lastUiSyncRef.current > 0.065) {
       const actualDist = camera.position.distanceTo(target);
       if (Math.abs(actualDist - zoomDistance) > 0.08) {
@@ -412,8 +466,25 @@ export default function App() {
   const [analyzeModel, setAnalyzeModel] = useState<AnalyzeModelId>('lubber');
   const [analyzeVariant, setAnalyzeVariant] = useState(0);
   const analyzeControlsRef = useRef<any>(null);
-  const savedCamPosRef = useRef<[number, number, number]>([44, 15, 44]);
-  const savedTargetRef = useRef<[number, number, number]>([0, 0.25, 0]);
+  const startAtPond = urlParams?.get('goto') === 'pond';
+  const initialTargetXZ: [number, number] = startAtPond ? [POND_CENTER.x, POND_CENTER.z] : [0, 0];
+  const initialCamOffset: [number, number, number] = startAtPond ? [36, 12, 34] : [44, 15, 44];
+  const initialGroundY = getTerrainHeight(initialTargetXZ[0], initialTargetXZ[1], initialEnv);
+  const savedCamPosRef = useRef<[number, number, number]>([
+    initialTargetXZ[0] + initialCamOffset[0],
+    initialGroundY + initialCamOffset[1],
+    initialTargetXZ[1] + initialCamOffset[2],
+  ]);
+  const savedTargetRef = useRef<[number, number, number]>([
+    initialTargetXZ[0],
+    initialGroundY + 0.25,
+    initialTargetXZ[1],
+  ]);
+  const [navStatus, setNavStatus] = useState<NavStatus>({
+    x: initialTargetXZ[0],
+    z: initialTargetXZ[1],
+    headingRad: -Math.PI / 4,
+  });
   const [followMode, setFollowMode] = useState(false);
   const [followedBugId, setFollowedBugId] = useState<number | null>(null);
   const [movement, setMovement] = useState<MovementState>({
@@ -427,7 +498,9 @@ export default function App() {
   
   // Shared registry for collision detection & live player exploration focus
   const positionsRef = useRef<Map<number, THREE.Vector3>>(new Map());
-  const playerFocusRef = useRef(new THREE.Vector3(0, 0.25, 0));
+  const playerFocusRef = useRef(
+    new THREE.Vector3(initialTargetXZ[0], initialGroundY + 0.25, initialTargetXZ[1])
+  );
   const playerMoveDirRef = useRef(new THREE.Vector3(0, 0, -1));
   const audioEngineRef = useRef<MeadowAudioEngine | null>(null);
 
@@ -482,7 +555,7 @@ export default function App() {
   // Shared interaction & camera glide refs
   const isInteractingRef = useRef(false);
   const zoomTargetRef = useRef<number | null>(null);
-  const resetViewRef = useRef(false);
+  const glideGoalRef = useRef<CameraGlideGoal | null>(null);
   const enterAnalyzeMode = () => {
     setMovement({ forward: false, backward: false, left: false, right: false, rotateLeft: false, rotateRight: false });
     setAnalyzeModel(mode === 'easy' ? 'classic' : 'lubber');
@@ -508,7 +581,13 @@ export default function App() {
   const handleResetView = () => {
     setFollowMode(false);
     zoomTargetRef.current = null;
-    resetViewRef.current = true;
+    glideGoalRef.current = { targetXZ: [0, 0], camOffset: [44, 15, 44] };
+  };
+
+  const handleVisitPond = () => {
+    setFollowMode(false);
+    zoomTargetRef.current = null;
+    glideGoalRef.current = { targetXZ: [POND_CENTER.x, POND_CENTER.z], camOffset: [36, 12, 34] };
   };
 
   const handleNextBug = () => {
@@ -834,7 +913,7 @@ export default function App() {
                 zoomDistance={zoomDistance}
                 setZoomDistance={setZoomDistance}
                 zoomTargetRef={zoomTargetRef}
-                resetViewRef={resetViewRef}
+                glideGoalRef={glideGoalRef}
                 followMode={followMode}
                 followedBugId={followedBugId}
                 onBreakFollow={() => setFollowMode(false)}
@@ -846,6 +925,7 @@ export default function App() {
                 savedTargetRef={savedTargetRef}
                 playerFocusRef={playerFocusRef}
                 playerMoveDirRef={playerMoveDirRef}
+                onNavUpdate={setNavStatus}
               />
               <TargetIndicator 
                 enabled={followMode} 
@@ -897,6 +977,11 @@ export default function App() {
                   timeOfDay={timeOfDay}
                 />
               )}
+              <MeadowLandmarks
+                envMode={envMode}
+                timeOfDay={timeOfDay}
+                paused={analyzeMode}
+              />
               <MeadowWildlife
                 envMode={envMode}
                 timeOfDay={timeOfDay}
@@ -1258,6 +1343,129 @@ export default function App() {
             </div>
           )}
         </div>
+
+        {/* Top Right Exploration Compass & Landmark Chip */}
+        {(() => {
+          const distFromClearing = Math.hypot(navStatus.x, navStatus.z);
+          const distFromPond = Math.hypot(navStatus.x - POND_CENTER.x, navStatus.z - POND_CENTER.z);
+          const headingDeg = (navStatus.headingRad * 180) / Math.PI;
+          const normDeg = ((headingDeg % 360) + 360) % 360;
+          const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+          const facingLabel = cardinals[Math.round(normDeg / 45) % 8];
+
+          // Determine current named area
+          let areaLabel = 'Meadow Hills';
+          if (distFromClearing < 34) {
+            areaLabel = 'Clearing';
+          } else if (distFromPond < 36) {
+            areaLabel = 'Valley Pond';
+          } else {
+            for (const lm of LANDMARK_LOCATIONS) {
+              if (lm.id === 'clearing' || lm.id === 'pond') continue;
+              if (Math.hypot(navStatus.x - lm.x, navStatus.z - lm.z) < 38) {
+                areaLabel = lm.label;
+                break;
+              }
+            }
+          }
+
+          const showBackToClearing = distFromClearing > 36;
+          const showVisitPond = distFromPond > 34;
+
+          return (
+            <div className="absolute top-4 right-4 sm:top-6 sm:right-6 pointer-events-auto flex flex-col items-end gap-1.5">
+              <div
+                className="bg-white/80 backdrop-blur-md px-2.5 py-2 rounded-2xl shadow-xl border border-white/50 flex items-center gap-2.5"
+                title="Compass rose with landmark indicators (Lime: Clearing, Blue: Valley Pond, Amber: West Ridge)"
+              >
+                {/* Live Rotating Compass Dial */}
+                <div className="relative w-9 h-9 rounded-full bg-slate-100/90 border border-slate-200/90 flex items-center justify-center shrink-0">
+                  {/* Rotating cardinal & north needle ring */}
+                  <div
+                    className="absolute inset-0 transition-transform duration-100 ease-out"
+                    style={{ transform: `rotate(${-headingDeg}deg)` }}
+                  >
+                    <span className="absolute top-0.5 left-1/2 -translate-x-1/2 text-[8px] font-black text-rose-500 leading-none">
+                      N
+                    </span>
+                    <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 text-[7px] font-bold text-slate-400 leading-none">
+                      S
+                    </span>
+                    <span className="absolute right-1 top-1/2 -translate-y-1/2 text-[7px] font-bold text-slate-400 leading-none">
+                      E
+                    </span>
+                    <span className="absolute left-1 top-1/2 -translate-y-1/2 text-[7px] font-bold text-slate-400 leading-none">
+                      W
+                    </span>
+                  </div>
+
+                  {/* Landmark direction pips around compass rim */}
+                  {LANDMARK_LOCATIONS.map((lm) => {
+                    const dx = lm.x - navStatus.x;
+                    const dz = lm.z - navStatus.z;
+                    const d = Math.hypot(dx, dz);
+                    if (d < 18) return null;
+                    const bearing = Math.atan2(dx, -dz);
+                    const rel = bearing - navStatus.headingRad;
+                    const pipR = 14.5;
+                    const px = Math.sin(rel) * pipR;
+                    const py = -Math.cos(rel) * pipR;
+                    return (
+                      <span
+                        key={lm.id}
+                        className="absolute w-1.5 h-1.5 rounded-full shadow-sm"
+                        style={{
+                          backgroundColor: lm.color,
+                          transform: `translate(${px.toFixed(1)}px, ${py.toFixed(1)}px)`,
+                        }}
+                      />
+                    );
+                  })}
+
+                  {/* Fixed forward pointer */}
+                  <Compass size={12} className="text-slate-600 relative z-10" />
+                </div>
+
+                {/* Location & Distance Readout */}
+                <div className="hidden sm:flex flex-col pr-0.5">
+                  <span className="text-[10px] font-bold text-slate-800 uppercase tracking-tight leading-tight">
+                    {areaLabel}
+                  </span>
+                  <span className="text-[9px] font-semibold text-slate-500 leading-tight mt-0.5">
+                    {facingLabel} ·{' '}
+                    {showBackToClearing
+                      ? `${Math.round(distFromClearing)}m from start`
+                      : `Pond ${Math.round(distFromPond)}m`}
+                  </span>
+                </div>
+              </div>
+
+              {/* Contextual Landmark Exploration Chips */}
+              <div className="flex items-center gap-1.5">
+                {showVisitPond && (
+                  <button
+                    onClick={handleVisitPond}
+                    className="flex items-center gap-1.5 bg-white/80 hover:bg-sky-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-sky-200/80 text-sky-700 transition-all text-[9px] font-bold uppercase tracking-wider"
+                    title="Glide over the hills to the Valley Pond"
+                  >
+                    <Waves size={11} />
+                    <span>Valley Pond</span>
+                  </button>
+                )}
+                {showBackToClearing && (
+                  <button
+                    onClick={handleResetView}
+                    className="flex items-center gap-1.5 bg-white/80 hover:bg-lime-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-lime-200/80 text-lime-700 transition-all text-[9px] font-bold uppercase tracking-wider"
+                    title="Glide back to the starting Clearing (R)"
+                  >
+                    <Home size={11} />
+                    <span>Back to Clearing</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* VR & Analyze Controls */}

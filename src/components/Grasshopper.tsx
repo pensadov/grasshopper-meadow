@@ -6,11 +6,30 @@ import { useCursor } from '@react-three/drei';
 import { GrasshopperHard } from './Grasshopper_hard';
 import { GrasshopperExtraHard } from './Grasshopper_extra_hard';
 import { GrasshopperUltraHard } from './Grasshopper_ultra_hard';
-import { EnvironmentMode, getTerrainHeight, WORLD_WALK_BOUND } from './terrainUtils';
+import {
+  EnvironmentMode,
+  getTerrainHeight,
+  WORLD_WALK_BOUND,
+  isInsidePond,
+  POND_CENTER,
+  getPondRadiusAtAngle,
+} from './terrainUtils';
 
 const ROAM_WORLD_LIMIT = WORLD_WALK_BOUND - 5;
 const LOCAL_ROAM_RADIUS = 40;
 const RELOCATE_DISTANCE = 48;
+
+function nudgeOutOfPond(x: number, z: number): [number, number] {
+  if (!isInsidePond(x, z, 1.6)) return [x, z];
+  const dx = x - POND_CENTER.x;
+  const dz = z - POND_CENTER.z;
+  const theta = Math.hypot(dx, dz) > 0.01 ? Math.atan2(dz, dx) : Math.random() * Math.PI * 2;
+  const safeR = getPondRadiusAtAngle(theta) + 2.4;
+  return [
+    THREE.MathUtils.clamp(POND_CENTER.x + Math.cos(theta) * safeR, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT),
+    THREE.MathUtils.clamp(POND_CENTER.z + Math.sin(theta) * safeR, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT),
+  ];
+}
 
 interface GrasshopperProps {
   id: number;
@@ -91,8 +110,10 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
     if (groupRef.current) {
       const focusX = playerFocusRef?.current.x ?? 0;
       const focusZ = playerFocusRef?.current.z ?? 0;
-      const startX = THREE.MathUtils.clamp(focusX + position[0], -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT);
-      const startZ = THREE.MathUtils.clamp(focusZ + position[2], -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT);
+      const [startX, startZ] = nudgeOutOfPond(
+        THREE.MathUtils.clamp(focusX + position[0], -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT),
+        THREE.MathUtils.clamp(focusZ + position[2], -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT)
+      );
       const startY = getTerrainHeight(startX, startZ, envModeRef.current) + 0.01;
       groupRef.current.position.set(startX, startY, startZ);
       groupRef.current.rotation.set(...rotation);
@@ -194,6 +215,13 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
           candX = THREE.MathUtils.clamp(centerX + Math.cos(ringAngle) * ringRadius, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT);
           candZ = THREE.MathUtils.clamp(centerZ + Math.sin(ringAngle) * ringRadius, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT);
         }
+        forwardAngle = Math.atan2(candX - initialPos.current.x, candZ - initialPos.current.z);
+        distance = Math.hypot(candX - initialPos.current.x, candZ - initialPos.current.z);
+      }
+
+      // Keep landing spots on dry shoreline instead of the middle of the Valley Pond
+      if (isInsidePond(candX, candZ, 1.6)) {
+        [candX, candZ] = nudgeOutOfPond(candX, candZ);
         forwardAngle = Math.atan2(candX - initialPos.current.x, candZ - initialPos.current.z);
         distance = Math.hypot(candX - initialPos.current.x, candZ - initialPos.current.z);
       }
@@ -435,8 +463,10 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
                 ? moveAngle + (Math.random() - 0.5) * Math.PI * 1.15
                 : Math.random() * Math.PI * 2;
             const radius = 14 + Math.random() * 24;
-            const candX = THREE.MathUtils.clamp(cx + Math.cos(angle) * radius, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT);
-            const candZ = THREE.MathUtils.clamp(cz + Math.sin(angle) * radius, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT);
+            const [candX, candZ] = nudgeOutOfPond(
+              THREE.MathUtils.clamp(cx + Math.cos(angle) * radius, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT),
+              THREE.MathUtils.clamp(cz + Math.sin(angle) * radius, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT)
+            );
 
             let nearestDist = Infinity;
             for (const [otherId, otherPos] of allPositions.current.entries()) {
