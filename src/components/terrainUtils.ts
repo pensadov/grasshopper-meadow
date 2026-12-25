@@ -1,9 +1,11 @@
 import * as THREE from 'three';
+import { IS_MOBILE_DEVICE } from '../utils/device';
 
 export type EnvironmentMode = 'basic' | 'realistic';
 
 export const WORLD_WALK_BOUND = 260;
 export const WORLD_TERRAIN_SIZE = 760;
+export const TERRAIN_SEGMENTS = IS_MOBILE_DEVICE ? 72 : 160;
 
 export const POND_CENTER = { x: -72, z: -92 };
 export const POND_WATER_Y = 0.65;
@@ -155,6 +157,40 @@ export function getTerrainHeight(x: number, z: number, envMode: EnvironmentMode)
   }
 
   return h;
+}
+
+/**
+ * Exact elevation of the rendered terrain PlaneGeometry triangle at world (x, z).
+ * Matches the GPU mesh surface to float precision so ground-dwelling entities never sink
+ * into tessellated valleys or ridges between vertices.
+ */
+export function getTerrainMeshHeight(x: number, z: number, envMode: EnvironmentMode): number {
+  if (envMode === 'basic') return 0;
+
+  const half = WORLD_TERRAIN_SIZE * 0.5;
+  const segs = TERRAIN_SEGMENTS;
+  const cell = WORLD_TERRAIN_SIZE / segs;
+
+  const gx = THREE.MathUtils.clamp((x + half) / cell, 0, segs);
+  const gz = THREE.MathUtils.clamp((z + half) / cell, 0, segs);
+  const col = Math.min(segs - 1, Math.floor(gx));
+  const row = Math.min(segs - 1, Math.floor(gz));
+  const u = gx - col;
+  const v = gz - row;
+
+  const x0 = -half + col * cell;
+  const x1 = x0 + cell;
+  const z0 = -half + row * cell;
+  const z1 = z0 + cell;
+
+  const h10 = getTerrainHeight(x1, z0, envMode);
+  const h01 = getTerrainHeight(x0, z1, envMode);
+  if (u + v <= 1) {
+    const h00 = getTerrainHeight(x0, z0, envMode);
+    return h00 + u * (h10 - h00) + v * (h01 - h00);
+  }
+  const h11 = getTerrainHeight(x1, z1, envMode);
+  return h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
 }
 
 /**

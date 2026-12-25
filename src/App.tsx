@@ -17,6 +17,7 @@ import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/Analy
 import {
   EnvironmentMode,
   getTerrainHeight,
+  getTerrainMeshHeight,
   WORLD_WALK_BOUND,
   LANDMARK_LOCATIONS,
   POND_CENTER,
@@ -99,7 +100,7 @@ function clampPlayerXZ(x: number, z: number): [number, number] {
 }
 
 function getStandingHeight(x: number, z: number, envMode: EnvironmentMode): number {
-  const terrainY = getTerrainHeight(x, z, envMode);
+  const terrainY = getTerrainMeshHeight(x, z, envMode);
   if (envMode === 'realistic' && isInsidePond(x, z, 0.5)) {
     return Math.max(terrainY, POND_WATER_Y - 0.12) + EYE_HEIGHT;
   }
@@ -350,9 +351,9 @@ const FirstPersonRig = ({
           const dx = bugPos.x - posXRef.current;
           const dz = bugPos.z - posZRef.current;
           const horizDist = Math.hypot(dx, dz);
-          const desiredDist = 5.4;
+          const desiredDist = 3.5;
 
-          if (horizDist > desiredDist + 0.4) {
+          if (horizDist > desiredDist + 0.35) {
             const step = Math.min(horizDist - desiredDist, WALK_SPEED * 1.15 * dt);
             const [nx, nz] = clampPlayerXZ(
               posXRef.current + (dx / horizDist) * step,
@@ -369,7 +370,7 @@ const FirstPersonRig = ({
               Math.sin(lookYaw - targetYawRef.current),
               Math.cos(lookYaw - targetYawRef.current)
             );
-            const dy = bugPos.y + 0.35 - currentYRef.current;
+            const dy = bugPos.y + 0.18 - currentYRef.current;
             const lookPitch = THREE.MathUtils.clamp(
               Math.atan2(dy, Math.max(0.5, horizDist)),
               MIN_PITCH,
@@ -434,7 +435,7 @@ const FirstPersonRig = ({
     const fwdZ = -Math.cos(yawRef.current);
     const focusX = THREE.MathUtils.clamp(posXRef.current + fwdX * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
     const focusZ = THREE.MathUtils.clamp(posZRef.current + fwdZ * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
-    playerFocusRef.current.set(focusX, getTerrainHeight(focusX, focusZ, envMode), focusZ);
+    playerFocusRef.current.set(focusX, getTerrainMeshHeight(focusX, focusZ, envMode), focusZ);
 
     savedPoseRef.current = {
       x: posXRef.current,
@@ -496,7 +497,7 @@ const TargetIndicator = ({
     const targetPos = positionsRef.current.get(targetId);
     if (targetPos) {
       meshRef.current.visible = true;
-      const groundY = getTerrainHeight(targetPos.x, targetPos.z, envMode);
+      const groundY = getTerrainMeshHeight(targetPos.x, targetPos.z, envMode);
       // Keep it just above the ground surface to avoid z-fighting
       meshRef.current.position.set(targetPos.x, groundY + 0.03, targetPos.z);
       
@@ -512,7 +513,7 @@ const TargetIndicator = ({
 
   return (
     <mesh ref={meshRef} rotation={[-Math.PI / 2, 0, 0]} visible={false}>
-      <ringGeometry args={[0.7, 0.85, 32]} />
+      <ringGeometry args={[0.42, 0.52, 32]} />
       <meshBasicMaterial color="#3b82f6" transparent opacity={0.6} side={THREE.DoubleSide} />
     </mesh>
   );
@@ -868,7 +869,7 @@ export default function App() {
       id: i,
       position: [x, 0, z] as [number, number, number],
       rotation: [0, Math.random() * Math.PI * 2, 0] as [number, number, number],
-      scale: 1.35 + Math.random() * 0.55,
+      scale: 0.52 + Math.random() * 0.24,
       hardVariant: hardVariants[i],
     }));
   }, []);
