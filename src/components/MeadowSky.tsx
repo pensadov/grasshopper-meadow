@@ -15,10 +15,116 @@ interface MeadowSkyProps {
 const CLOUD_COUNT = IS_MOBILE_DEVICE ? 20 : 38;
 const CLOUD_WRAP_SPAN = 860;
 const CLOUD_HALF_SPAN = CLOUD_WRAP_SPAN * 0.5;
+const STAR_COUNT = IS_MOBILE_DEVICE ? 110 : 180;
+
+/**
+ * Generates a seamless 256x256 tileable cloud noise DataTexture on the CPU:
+ * - R: broad smooth FBM cloud deck
+ * - G: finer wispy cloud detail
+ * - B: subtle uniform dither noise (prevents 8-bit gradient banding)
+ * Uses hardware bilinear filtering (LinearFilter, no mipmaps) so the sky fragment
+ * shader needs zero procedural hash/floor/fract math on mobile Mali GPUs.
+ */
+function createSeamlessCloudTexture(): THREE.DataTexture {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const rng = mulberry32(91371);
+
+  const samplePeriodicFbm = (
+    octaves: { freq: number; weight: number }[]
+  ): Float32Array => {
+    const grids = octaves.map(({ freq }) => {
+      const g = new Float32Array(freq * freq);
+      for (let i = 0; i < g.length; i++) g[i] = rng();
+      return g;
+    });
+
+    const out = new Float32Array(size * size);
+    const totalWeight = octaves.reduce((acc, o) => acc + o.weight, 0);
+
+    for (let y = 0; y < size; y++) {
+      const ny = y / size;
+      for (let x = 0; x < size; x++) {
+        const nx = x / size;
+        let sum = 0;
+        for (let o = 0; o < octaves.length; o++) {
+          const { freq, weight } = octaves[o];
+          const grid = grids[o];
+          const fx = nx * freq;
+          const fy = ny * freq;
+          const ix0 = Math.floor(fx) % freq;
+          const iy0 = Math.floor(fy) % freq;
+          const ix1 = (ix0 + 1) % freq;
+          const iy1 = (iy0 + 1) % freq;
+          const tx = fx - Math.floor(fx);
+          const ty = fy - Math.floor(fy);
+          // Quintic C2 smoothstep for ridge-free seamless clouds
+          const ux = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+          const uy = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+
+          const v00 = grid[iy0 * freq + ix0];
+          const v10 = grid[iy0 * freq + ix1];
+          const v01 = grid[iy1 * freq + ix0];
+          const v11 = grid[iy1 * freq + ix1];
+          const a = v00 + (v10 - v00) * ux;
+          const b = v01 + (v11 - v01) * ux;
+          sum += (a + (b - a) * uy) * weight;
+        }
+        out[y * size + x] = sum / totalWeight;
+      }
+    }
+    return out;
+  };
+
+  const broad = samplePeriodicFbm([
+    { freq: 3, weight: 0.5 },
+    { freq: 6, weight: 0.28 },
+    { freq: 12, weight: 0.14 },
+    { freq: 24, weight: 0.08 },
+  ]);
+  const wispy = samplePeriodicFbm([
+    { freq: 5, weight: 0.44 },
+    { freq: 10, weight: 0.28 },
+    { freq: 20, weight: 0.18 },
+    { freq: 40, weight: 0.1 },
+  ]);
+
+  for (let i = 0; i < size * size; i++) {
+    const o = i * 4;
+    data[o] = Math.round(THREE.MathUtils.clamp(broad[i], 0, 1) * 255);
+    data[o + 1] = Math.round(THREE.MathUtils.clamp(wispy[i], 0, 1) * 255);
+    data[o + 2] = Math.round(rng() * 255);
+    data[o + 3] = 255;
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Single clip-space full-screen triangle covering NDC [-1, 1] x [-1, 1] with ZERO
+ * internal triangle seams inside the viewport.
+ */
+function createFullScreenTriangleGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  const vertices = new Float32Array([
+    -1, -1, 0,
+     3, -1, 0,
+    -1,  3, 0,
+  ]);
+  geo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+  return geo;
+}
 
 /**
  * Builds a single natural multi-puff cumulus cloud cluster with sunlit cream tops
- * and cool sky-blue shaded undersides baked into vertex colors.
+ * and cool sky-blue shaded undersides baked into smooth indexed vertex colors.
  */
 function createCumulusClusterGeometry(seed: number): THREE.BufferGeometry {
   const rng = mulberry32(seed);
@@ -33,7 +139,6 @@ function createCumulusClusterGeometry(seed: number): THREE.BufferGeometry {
   for (let i = 0; i < puffCount; i++) {
     const isCore = i < 2;
     const radius = isCore ? 4.6 + rng() * 2.0 : 2.6 + rng() * 2.8;
-    // Indexed SphereGeometry gives silky-smooth interpolated normals (unlike non-indexed IcosahedronGeometry)
     const widthSegs = IS_MOBILE_DEVICE ? 14 : 18;
     const heightSegs = IS_MOBILE_DEVICE ? 10 : 12;
     const puff = new THREE.SphereGeometry(radius, widthSegs, heightSegs);
@@ -52,10 +157,8 @@ function createCumulusClusterGeometry(seed: number): THREE.BufferGeometry {
       let vy = pos.getY(v) * scaleY;
       let vz = pos.getZ(v) * scaleZ;
 
-      // Slightly flatten cloud bottoms for realistic cumulus condensation bases
       if (vy < 0) vy *= 0.65;
 
-      // Gentle billowing surface undulation without sharp polygon creases
       const bump =
         1 +
         0.055 * Math.sin(vx * 0.45 + seed) * Math.cos(vz * 0.45 - i) +
@@ -75,7 +178,6 @@ function createCumulusClusterGeometry(seed: number): THREE.BufferGeometry {
   parts.forEach((p) => p.dispose());
   merged.computeVertexNormals();
 
-  // Compute global vertical gradient & sunward highlight across the whole cloud cluster
   const mPos = merged.attributes.position;
   const mNorm = merged.attributes.normal;
   let minY = Infinity;
@@ -112,11 +214,16 @@ function createCumulusClusterGeometry(seed: number): THREE.BufferGeometry {
 }
 
 const SKY_VERTEX_SHADER = /* glsl */ `
-  varying vec3 vLocalDir;
+  uniform mat4 uInvProj;
+  uniform mat3 uCamRot;
+  varying vec3 vRayDir;
+
   void main() {
-    // Unit-radius sphere geometry keeps position in [-1, 1] so interpolation never overflows FP16 on mobile GPUs
-    vLocalDir = position;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    // Unproject NDC clip-space triangle corners onto the view-space z = -1 plane
+    vec4 viewPos = uInvProj * vec4(position.xy, 1.0, 1.0);
+    vec3 viewDir = viewPos.xyz / max(abs(viewPos.z), 0.0001);
+    vRayDir = uCamRot * viewDir;
+    gl_Position = vec4(position.xy, 0.9999, 1.0);
   }
 `;
 
@@ -131,41 +238,11 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunDiscCol;
   uniform vec3 uCloudLitCol;
   uniform vec3 uCloudShadowCol;
-  uniform float uStarsAlpha;
-  varying vec3 vLocalDir;
-
-  float hash21(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-  }
-
-  float noise2(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    // Quintic C2 Hermite curve for ultra-smooth cloud gradients without grid ridges
-    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    float a = hash21(i);
-    float b = hash21(i + vec2(1.0, 0.0));
-    float c = hash21(i + vec2(0.0, 1.0));
-    float d = hash21(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-  }
-
-  float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
-    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    for (int i = 0; i < 4; i++) {
-      v += a * noise2(p);
-      p = rot * p * 2.03 + vec2(13.7, 7.1);
-      a *= 0.5;
-    }
-    return v;
-  }
+  uniform sampler2D uCloudTex;
+  varying vec3 vRayDir;
 
   void main() {
-    vec3 dir = normalize(vLocalDir);
+    vec3 dir = normalize(vRayDir);
     float elev = clamp(dir.y, 0.0, 1.0);
 
     vec3 sky = mix(uHorizonCol, uMidSkyCol, smoothstep(0.0, 0.30, elev));
@@ -174,72 +251,95 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       sky = mix(uHorizonCol, uBelowHorizonCol, smoothstep(0.0, -0.18, dir.y));
     }
 
-    // Warm atmospheric glow around the sun + crisp solar disc
+    // Pure-multiplication atmospheric sun glow & disc (zero pow() calls for mobile GPU stability)
     vec3 sunDir = normalize(uSunDir);
-    float sunDot = max(dot(dir, sunDir), 0.0001);
-    float warmHaze = pow(sunDot, 4.5) * (1.0 - smoothstep(0.08, 0.72, elev));
-    sky += uSunHazeCol * (0.28 * warmHaze);
-    float sunHalo = pow(sunDot, 56.0) * 0.52;
-    float sunDisc = smoothstep(0.9985, 0.9996, sunDot) * 1.15;
+    float s1 = max(dot(dir, sunDir), 0.0);
+    float s2 = s1 * s1;
+    float s4 = s2 * s2;
+    float s8 = s4 * s4;
+    float s16 = s8 * s8;
+    float s32 = s16 * s16;
+    float s64 = s32 * s32;
+
+    float warmHaze = s4 * (1.0 - smoothstep(0.08, 0.72, elev));
+    sky += uSunHazeCol * (0.30 * warmHaze);
+    float sunHalo = s32 * 0.20 + s64 * 0.36;
+    float sunDisc = smoothstep(0.9985, 0.9996, s1) * 1.15;
     sky += uSunDiscCol * (sunHalo + sunDisc);
 
-    // Crisp circular pinpoint twinkling stars at golden hour / dusk
-    if (uStarsAlpha > 0.01 && dir.y > 0.16) {
-      vec2 starCoord = (dir.xz / (dir.y + 0.34)) * 72.0;
-      vec2 starCell = floor(starCoord);
-      vec2 starUv = fract(starCoord);
-      float sRand = hash21(starCell);
-      if (sRand > 0.968) {
-        vec2 starCenter = vec2(
-          0.22 + 0.56 * hash21(starCell + 19.1),
-          0.22 + 0.56 * hash21(starCell + 47.7)
-        );
-        float distToStar = length(starUv - starCenter);
-        float starRadius = mix(0.055, 0.115, hash21(starCell + 83.4));
-        float starDot = smoothstep(starRadius, starRadius * 0.15, distToStar);
-        float twinkle = 0.68 + 0.32 * sin(uTime * 2.2 + sRand * 120.0);
-        float starElev = smoothstep(0.16, 0.48, dir.y);
-        sky += vec3(0.95, 0.97, 1.0) * (uStarsAlpha * starElev * twinkle * starDot * 0.9);
-      }
-    }
-
-    // Soft high-altitude wispy clouds & distant cumulus deck projected onto upper sky plane
-    if (dir.y > 0.01) {
-      vec2 skyUV = dir.xz / (dir.y + 0.14);
+    // Smooth hardware-bilinear high-altitude cloud deck sampled from seamless tileable texture
+    float horizonFade = smoothstep(0.014, 0.13, dir.y);
+    if (horizonFade > 0.001) {
+      vec2 skyUV = dir.xz / (max(dir.y, 0.0) + 0.16);
       float tWrap = mod(uTime, 10000.0);
-      vec2 windShift = vec2(tWrap * 0.008, tWrap * 0.003);
+      vec2 driftA = vec2(tWrap * 0.0012, tWrap * 0.00045);
+      vec2 driftB = vec2(-tWrap * 0.0007, tWrap * 0.0009);
 
-      float bigDeck = fbm(skyUV * 0.48 + windShift);
-      float wispy = fbm(skyUV * 1.25 + windShift * 1.45 + vec2(4.2, -2.6));
-      float cloudMask = smoothstep(0.41, 0.72, bigDeck * 0.70 + wispy * 0.38);
+      vec2 sampleA = texture2D(uCloudTex, skyUV * 0.085 + driftA).rg;
+      vec2 sampleB = texture2D(uCloudTex, skyUV * 0.195 + driftB + vec2(0.37, 0.61)).rg;
 
-      // Fade clouds gently right at the horizon so they blend seamlessly into atmospheric haze
-      float horizonFade = smoothstep(0.012, 0.12, dir.y);
-      cloudMask *= horizonFade * 0.88;
+      float density = sampleA.r * 0.56 + sampleB.r * 0.24 + sampleA.g * 0.12 + sampleB.g * 0.08;
+      float cloudMask = smoothstep(0.45, 0.76, density) * horizonFade * 0.86;
 
-      vec3 cloudLit = mix(uCloudLitCol, uSunDiscCol, 0.15 + 0.4 * pow(sunDot, 3.0));
-      vec3 cloudCol = mix(uCloudShadowCol, cloudLit, smoothstep(0.28, 0.75, wispy + sunDot * 0.25));
+      float s3 = s2 * s1;
+      vec3 cloudLit = mix(uCloudLitCol, uSunDiscCol, 0.15 + 0.38 * s3);
+      float lightFactor = smoothstep(0.30, 0.74, sampleB.g * 0.75 + sampleA.g * 0.25 + s1 * 0.22);
+      vec3 cloudCol = mix(uCloudShadowCol, cloudLit, lightFactor);
       sky = mix(sky, cloudCol, cloudMask);
     }
 
-    // Subtle 8-bit dither to eliminate sky gradient color banding on mobile and desktop panels
-    float dither = (hash21(gl_FragCoord.xy) - 0.5) / 255.0;
+    // Subtle 8-bit dither from precomputed blue/uniform noise channel to eliminate gradient banding
+    float dither = (texture2D(uCloudTex, gl_FragCoord.xy * (1.0 / 256.0)).b - 0.5) / 255.0;
     gl_FragColor = vec4(sky + dither, 1.0);
+  }
+`;
+
+const STAR_VERTEX_SHADER = /* glsl */ `
+  attribute float aPhase;
+  attribute float aSize;
+  uniform float uTime;
+  uniform float uAlpha;
+  uniform float uPixelRatio;
+  varying float vBrightness;
+
+  void main() {
+    float twinkle = 0.66 + 0.34 * sin(uTime * 2.1 + aPhase);
+    vBrightness = uAlpha * twinkle;
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+    gl_PointSize = aSize * uPixelRatio;
+  }
+`;
+
+const STAR_FRAGMENT_SHADER = /* glsl */ `
+  varying float vBrightness;
+
+  void main() {
+    if (vBrightness < 0.01) discard;
+    vec2 c = gl_PointCoord - vec2(0.5);
+    float r = length(c);
+    if (r > 0.5) discard;
+    float dotGlow = smoothstep(0.5, 0.08, r);
+    gl_FragColor = vec4(0.95, 0.97, 1.0, dotGlow * vBrightness);
   }
 `;
 
 export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
   ({ paused = false, sunDirection, timeOfDay = 'golden' }) => {
     const { camera } = useThree();
-    const skyDomeRef = useRef<THREE.Mesh>(null);
+    const skyQuadRef = useRef<THREE.Mesh>(null);
+    const starsRef = useRef<THREE.Points>(null);
     const cloudVariantRefs = useRef<(THREE.InstancedMesh | null)[]>([null, null, null]);
 
     const skyResources = useMemo(() => {
       const initial = TIME_OF_DAY_PRESETS[timeOfDay];
       const initSun = sunDirection ?? initial.sunDirection;
-      // Unit sphere scaled to 620 on the mesh so vertex positions stay in [-1, 1] for FP16 safety
-      const domeGeo = new THREE.SphereGeometry(1, 48, 32);
+      const skyGeo = createFullScreenTriangleGeometry();
+      const cloudTex = createSeamlessCloudTexture();
+
       const uniforms = {
+        uInvProj: { value: new THREE.Matrix4() },
+        uCamRot: { value: new THREE.Matrix3() },
         uSunDir: { value: new THREE.Vector3(initSun[0], initSun[1], initSun[2]).normalize() },
         uTime: { value: 0 },
         uZenithCol: { value: new THREE.Color(initial.skyZenith) },
@@ -250,15 +350,57 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
         uSunDiscCol: { value: new THREE.Color(initial.skySunDisc) },
         uCloudLitCol: { value: new THREE.Color(initial.cloudLit) },
         uCloudShadowCol: { value: new THREE.Color(initial.cloudShadow) },
-        uStarsAlpha: { value: initial.starsAlpha },
+        uCloudTex: { value: cloudTex },
       };
-      const domeMat = new THREE.ShaderMaterial({
+
+      const skyMat = new THREE.ShaderMaterial({
         uniforms,
         vertexShader: SKY_VERTEX_SHADER,
         fragmentShader: SKY_FRAGMENT_SHADER,
         precision: 'highp',
-        side: THREE.BackSide,
+        side: THREE.FrontSide,
+        depthTest: false,
         depthWrite: false,
+        fog: false,
+      });
+
+      // Soft circular twinkling star points for golden hour / dusk
+      const starRng = mulberry32(314159);
+      const starPos = new Float32Array(STAR_COUNT * 3);
+      const starPhase = new Float32Array(STAR_COUNT);
+      const starSize = new Float32Array(STAR_COUNT);
+      const starRadius = 520;
+      for (let i = 0; i < STAR_COUNT; i++) {
+        const theta = starRng() * Math.PI * 2;
+        // Distribute across upper dome (elevation 14° to 86°)
+        const sinElev = 0.24 + starRng() * 0.75;
+        const cosElev = Math.sqrt(Math.max(0, 1 - sinElev * sinElev));
+        starPos[i * 3] = Math.cos(theta) * cosElev * starRadius;
+        starPos[i * 3 + 1] = sinElev * starRadius;
+        starPos[i * 3 + 2] = Math.sin(theta) * cosElev * starRadius;
+        starPhase[i] = starRng() * Math.PI * 2;
+        starSize[i] = 2.0 + starRng() * 2.4;
+      }
+      const starGeo = new THREE.BufferGeometry();
+      starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+      starGeo.setAttribute('aPhase', new THREE.BufferAttribute(starPhase, 1));
+      starGeo.setAttribute('aSize', new THREE.BufferAttribute(starSize, 1));
+
+      const starUniforms = {
+        uTime: { value: 0 },
+        uAlpha: { value: initial.starsAlpha },
+        uPixelRatio: {
+          value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.5) : 1,
+        },
+      };
+      const starMat = new THREE.ShaderMaterial({
+        uniforms: starUniforms,
+        vertexShader: STAR_VERTEX_SHADER,
+        fragmentShader: STAR_FRAGMENT_SHADER,
+        transparent: true,
+        depthTest: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
         fog: false,
       });
 
@@ -277,7 +419,17 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
         fog: false,
       });
 
-      return { domeGeo, domeMat, uniforms, cloudGeos, cloudMat };
+      return {
+        skyGeo,
+        skyMat,
+        cloudTex,
+        uniforms,
+        starGeo,
+        starMat,
+        starUniforms,
+        cloudGeos,
+        cloudMat,
+      };
     }, []);
 
     const targetPalette = useMemo(() => {
@@ -298,11 +450,28 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
       };
     }, [timeOfDay, sunDirection]);
 
+    // Sync exact active camera matrices (including stereo WebXR eyes) right before drawing the sky
+    useEffect(() => {
+      if (paused) return;
+      const mesh = skyQuadRef.current;
+      if (!mesh) return;
+      mesh.onBeforeRender = (_renderer, _scene, activeCam) => {
+        skyResources.uniforms.uInvProj.value.copy(activeCam.projectionMatrixInverse);
+        skyResources.uniforms.uCamRot.value.setFromMatrix4(activeCam.matrixWorld);
+      };
+      return () => {
+        mesh.onBeforeRender = () => {};
+      };
+    }, [skyResources, paused]);
+
     // Dispose GPU resources on unmount
     useEffect(() => {
       return () => {
-        skyResources.domeGeo.dispose();
-        skyResources.domeMat.dispose();
+        skyResources.skyGeo.dispose();
+        skyResources.skyMat.dispose();
+        skyResources.cloudTex.dispose();
+        skyResources.starGeo.dispose();
+        skyResources.starMat.dispose();
         skyResources.cloudGeos.forEach((g) => g.dispose());
         skyResources.cloudMat.dispose();
       };
@@ -358,8 +527,12 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
     useFrame((state, delta) => {
       if (paused) return;
       const dt = Math.min(delta, 0.1);
+      const elapsed = state.clock.getElapsedTime();
       const u = skyResources.uniforms;
-      u.uTime.value = state.clock.getElapsedTime();
+      u.uTime.value = elapsed;
+      u.uInvProj.value.copy(camera.projectionMatrixInverse);
+      u.uCamRot.value.setFromMatrix4(camera.matrixWorld);
+      skyResources.starUniforms.uTime.value = elapsed;
 
       // Smoothly transition sky palette, sun angle, stars, and 3D cloud tint
       const blend = 1 - Math.exp(-3.2 * dt);
@@ -372,12 +545,16 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
       u.uSunDiscCol.value.lerp(targetPalette.sunDisc, blend);
       u.uCloudLitCol.value.lerp(targetPalette.cloudLit, blend);
       u.uCloudShadowCol.value.lerp(targetPalette.cloudShadow, blend);
-      u.uStarsAlpha.value = THREE.MathUtils.lerp(u.uStarsAlpha.value, targetPalette.starsAlpha, blend);
+      skyResources.starUniforms.uAlpha.value = THREE.MathUtils.lerp(
+        skyResources.starUniforms.uAlpha.value,
+        targetPalette.starsAlpha,
+        blend
+      );
       skyResources.cloudMat.color.lerp(targetPalette.cloudMeshTint, blend);
 
-      // Keep sky dome centered on camera so you can walk endlessly without nearing the dome wall
-      if (skyDomeRef.current) {
-        skyDomeRef.current.position.copy(camera.position);
+      if (starsRef.current) {
+        starsRef.current.position.copy(camera.position);
+        starsRef.current.visible = skyResources.starUniforms.uAlpha.value > 0.01;
       }
 
       const cx = camera.position.x;
@@ -393,7 +570,6 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
           c.x += c.speed * dt;
           c.z += c.speed * 0.25 * dt;
 
-          // Wrap clouds smoothly around camera position
           let dx = c.x - cx;
           if (dx > CLOUD_HALF_SPAN) c.x -= CLOUD_WRAP_SPAN;
           else if (dx < -CLOUD_HALF_SPAN) c.x += CLOUD_WRAP_SPAN;
@@ -405,7 +581,6 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
           dx = c.x - cx;
           dz = c.z - cz;
           const dist = Math.hypot(dx, dz);
-          // Smoothly scale clouds down near the outer rim so wrapping is completely invisible
           const edgeFade = 1 - THREE.MathUtils.smoothstep(dist, CLOUD_HALF_SPAN * 0.72, CLOUD_HALF_SPAN * 0.98);
 
           pos.set(c.x, c.y, c.z);
@@ -423,13 +598,21 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
 
     return (
       <group>
-        {/* Atmospheric Sky Dome with Sun Glow & Wispy Cloud Deck */}
+        {/* Single full-screen triangle sky background (zero interior triangle seams on any GPU) */}
         <mesh
-          ref={skyDomeRef}
-          geometry={skyResources.domeGeo}
-          material={skyResources.domeMat}
-          scale={620}
-          renderOrder={-10}
+          ref={skyQuadRef}
+          geometry={skyResources.skyGeo}
+          material={skyResources.skyMat}
+          renderOrder={-1000}
+          frustumCulled={false}
+        />
+
+        {/* Soft circular twinkling starfield for dusk / golden hour */}
+        <points
+          ref={starsRef}
+          geometry={skyResources.starGeo}
+          material={skyResources.starMat}
+          renderOrder={-999}
           frustumCulled={false}
         />
 
