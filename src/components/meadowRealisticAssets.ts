@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { createTextureFromCanvas, IS_MOBILE_DEVICE } from '../utils/device';
+import { isInsidePond, getDistanceToFootpath } from './terrainUtils';
 
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -1192,6 +1193,8 @@ export function generateMeadowTrees(
   const canPlace = (x: number, z: number, minTreeGap: number): boolean => {
     if (Math.abs(x) > 282 || Math.abs(z) > 282) return false;
     if (Math.hypot(x, z) < 35) return false;
+    if (isInsidePond(x, z, 4.5)) return false;
+    if (getDistanceToFootpath(x, z) < 4.6) return false;
     for (let i = 0; i < shadeSpots.length; i++) {
       const s = shadeSpots[i];
       if (Math.hypot(x - s.pos[0], z - s.pos[2]) < s.radius + 4.8) return false;
