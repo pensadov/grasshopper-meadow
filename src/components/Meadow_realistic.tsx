@@ -3,6 +3,7 @@ import { useThree, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
   getTerrainHeight,
+  getTerrainMeshHeight,
   getTerrainNormal,
   WORLD_TERRAIN_SIZE,
   TERRAIN_SEGMENTS,
@@ -430,7 +431,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         if (!trunkMesh || !foliageMesh) return;
         for (let i = 0; i < list.length; i++) {
           const t = list[i];
-          const y = getTerrainHeight(t.x, t.z, 'realistic') - 0.12;
+          const y = getTerrainMeshHeight(t.x, t.z, 'realistic') - 0.18;
           pos.set(t.x, y, t.z);
           euler.set(t.leanX, t.rotY, t.leanZ);
           quat.setFromEuler(euler);
@@ -466,7 +467,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         scratch.matrix.compose(scratch.pos, scratch.quat, scratch.scl);
         return;
       }
-      const y = getTerrainHeight(x, z, 'realistic') + yOffset;
+      const y = getTerrainMeshHeight(x, z, 'realistic') + yOffset;
       getTerrainNormal(x, z, 'realistic', scratch.normal);
       scratch.slopeQuat.setFromUnitVectors(UP_VEC, scratch.normal);
       scratch.quat.identity().slerp(scratch.slopeQuat, slopeBlend);
@@ -524,10 +525,10 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           grassLayer.sx[placed] = w;
           grassLayer.sy[placed] = h;
           grassLayer.sz[placed] = w;
-          grassLayer.slopeBlend[placed] = 0.35;
-          grassLayer.yOffset[placed] = -0.02;
+          grassLayer.slopeBlend[placed] = 0.45;
+          grassLayer.yOffset[placed] = -0.035;
 
-          composeTerrainAlignedMatrix(x, z, yaw, w, h, w, 0.35, -0.02);
+          composeTerrainAlignedMatrix(x, z, yaw, w, h, w, 0.45, -0.035);
           grassRef.current.setMatrixAt(placed, scratch.matrix);
 
           const pick = grassPalette[Math.floor(rng() * grassPalette.length)];
@@ -559,9 +560,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           stalkLayer.sy[i] = h;
           stalkLayer.sz[i] = w;
           stalkLayer.slopeBlend[i] = 0.25;
-          stalkLayer.yOffset[i] = -0.01;
+          stalkLayer.yOffset[i] = -0.04;
 
-          composeTerrainAlignedMatrix(x, z, yaw, w, h, w, 0.25, -0.01);
+          composeTerrainAlignedMatrix(x, z, yaw, w, h, w, 0.25, -0.04);
           stalkRef.current.setMatrixAt(i, scratch.matrix);
           color.set('#ffffff').multiplyScalar(0.9 + rng() * 0.18);
           stalkRef.current.setColorAt(i, color);
@@ -605,9 +606,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           daisyLayer.sy[i] = f.scale;
           daisyLayer.sz[i] = f.scale;
           daisyLayer.slopeBlend[i] = 0.35;
-          daisyLayer.yOffset[i] = -0.01;
+          daisyLayer.yOffset[i] = -0.04;
 
-          composeTerrainAlignedMatrix(f.x, f.z, f.yaw, f.scale, f.scale, f.scale, 0.35, -0.01);
+          composeTerrainAlignedMatrix(f.x, f.z, f.yaw, f.scale, f.scale, f.scale, 0.35, -0.04);
           daisyFoliageRef.current!.setMatrixAt(i, scratch.matrix);
           daisyPetalRef.current!.setMatrixAt(i, scratch.matrix);
           daisyCenterRef.current!.setMatrixAt(i, scratch.matrix);
@@ -630,9 +631,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           buttercupLayer.sy[i] = f.scale;
           buttercupLayer.sz[i] = f.scale;
           buttercupLayer.slopeBlend[i] = 0.35;
-          buttercupLayer.yOffset[i] = -0.01;
+          buttercupLayer.yOffset[i] = -0.04;
 
-          composeTerrainAlignedMatrix(f.x, f.z, f.yaw, f.scale, f.scale, f.scale, 0.35, -0.01);
+          composeTerrainAlignedMatrix(f.x, f.z, f.yaw, f.scale, f.scale, f.scale, 0.35, -0.04);
           buttercupFoliageRef.current!.setMatrixAt(i, scratch.matrix);
           buttercupBlossomRef.current!.setMatrixAt(i, scratch.matrix);
         });
@@ -652,9 +653,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           cloverLayer.sy[i] = f.scale;
           cloverLayer.sz[i] = f.scale;
           cloverLayer.slopeBlend[i] = 0.38;
-          cloverLayer.yOffset[i] = -0.01;
+          cloverLayer.yOffset[i] = -0.04;
 
-          composeTerrainAlignedMatrix(f.x, f.z, f.yaw, f.scale, f.scale, f.scale, 0.38, -0.01);
+          composeTerrainAlignedMatrix(f.x, f.z, f.yaw, f.scale, f.scale, f.scale, 0.38, -0.04);
           cloverFoliageRef.current!.setMatrixAt(i, scratch.matrix);
           cloverHeadRef.current!.setMatrixAt(i, scratch.matrix);
           cloverHeadRef.current!.setColorAt(
@@ -685,9 +686,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           pebbleLayer.sy[i] = sy;
           pebbleLayer.sz[i] = sz;
           pebbleLayer.slopeBlend[i] = 0.85;
-          pebbleLayer.yOffset[i] = s * 0.12;
+          pebbleLayer.yOffset[i] = s * 0.08;
 
-          composeTerrainAlignedMatrix(x, z, yaw, sx, sy, sz, 0.85, s * 0.12);
+          composeTerrainAlignedMatrix(x, z, yaw, sx, sy, sz, 0.85, s * 0.08);
           pebbleRef.current.setMatrixAt(i, scratch.matrix);
           const shade = 0.72 + rng() * 0.32;
           pebbleRef.current.setColorAt(i, color.setRGB(shade, shade * 0.99, shade * 0.94));
@@ -712,9 +713,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           leafLayer.sy[i] = 0.014;
           leafLayer.sz[i] = s * 0.55;
           leafLayer.slopeBlend[i] = 0.95;
-          leafLayer.yOffset[i] = 0.015;
+          leafLayer.yOffset[i] = 0.008;
 
-          composeTerrainAlignedMatrix(x, z, yaw, s, 0.014, s * 0.55, 0.95, 0.015);
+          composeTerrainAlignedMatrix(x, z, yaw, s, 0.014, s * 0.55, 0.95, 0.008);
           leafRef.current.setMatrixAt(i, scratch.matrix);
           leafRef.current.setColorAt(
             i,
@@ -1012,14 +1013,14 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
 
           {/* Realistic Shade Spots grounded across the hills & valleys */}
           {shadeSpots.map((spot, i) => {
-            const y = getTerrainHeight(spot.pos[0], spot.pos[2], 'realistic');
+            const y = getTerrainMeshHeight(spot.pos[0], spot.pos[2], 'realistic');
             return (
               <group key={i} position={[spot.pos[0], y, spot.pos[2]]}>
                 {spot.type === 'rock' ? (
                   <mesh
                     geometry={assets.shadeRockVariants[i % assets.shadeRockVariants.length]}
                     scale={spot.radius * 0.42}
-                    position={[0, spot.radius * 0.16, 0]}
+                    position={[0, spot.radius * 0.14, 0]}
                     castShadow
                     receiveShadow
                   >
@@ -1035,7 +1036,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
                   <mesh
                     geometry={assets.fernGeo}
                     scale={spot.radius * 0.48}
-                    position={[0, 0.08, 0]}
+                    position={[0, -0.02, 0]}
                     castShadow
                     receiveShadow
                   >

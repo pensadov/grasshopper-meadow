@@ -8,7 +8,7 @@ import {
   POND_CENTER,
   POND_WATER_Y,
   getPondRadiusAtAngle,
-  getTerrainHeight,
+  getTerrainMeshHeight,
 } from './terrainUtils';
 import { mulberry32, applyMeadowWind } from './meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from '../utils/device';
@@ -103,7 +103,7 @@ function createFootpathGeometry(envMode: EnvironmentMode): THREE.BufferGeometry 
       const f = acrossOffsets[j];
       const wx = pt.x + perpX * f * halfWidth;
       const wz = pt.z + perpZ * f * halfWidth;
-      const groundY = getTerrainHeight(wx, wz, envMode);
+      const groundY = getTerrainMeshHeight(wx, wz, envMode);
       const lift = Math.abs(f) >= 0.99 ? 0.025 : 0.065;
 
       positions.push(wx, groundY + lift, wz);
@@ -183,7 +183,7 @@ function createWoodenFencesGeometry(envMode: EnvironmentMode): THREE.BufferGeome
       const offset = (3.4 + (rng() - 0.5) * 0.25) * side;
       const px = pt.x + perpX * offset;
       const pz = pt.z + perpZ * offset;
-      const py = getTerrainHeight(px, pz, envMode);
+      const py = getTerrainMeshHeight(px, pz, envMode);
       postPositions.push(new THREE.Vector3(px, py, pz));
 
       // Sturdy weathered cedar post
@@ -261,7 +261,7 @@ function createTrailMarkersGeometry(envMode: EnvironmentMode): THREE.BufferGeome
 
   const parts: THREE.BufferGeometry[] = [];
   for (const m of markers) {
-    const gy = getTerrainHeight(m.x, m.z, envMode);
+    const gy = getTerrainMeshHeight(m.x, m.z, envMode);
 
     // Tall cedar signpost
     const post = paintWoodBox(0.22, 2.45, 0.22, '#7d6249', '#463526');
@@ -371,7 +371,7 @@ function createPondShoreAssets(envMode: EnvironmentMode) {
     const shoreR = getPondRadiusAtAngle(theta) * (0.94 + rng() * 0.18);
     const x = POND_CENTER.x + Math.cos(theta) * shoreR;
     const z = POND_CENTER.z + Math.sin(theta) * shoreR;
-    const y = getTerrainHeight(x, z, envMode);
+    const y = getTerrainMeshHeight(x, z, envMode);
 
     const rad = 0.25 + rng() * 0.65;
     const rock = normalizeForMerge(new THREE.IcosahedronGeometry(rad, 1));
@@ -424,7 +424,7 @@ function createPondShoreAssets(envMode: EnvironmentMode) {
     for (let s = 0; s < stalks; s++) {
       const sx = cx + (rng() - 0.5) * 2.2;
       const sz = cz + (rng() - 0.5) * 2.2;
-      const sy = Math.min(getTerrainHeight(sx, sz, envMode), waterY);
+      const sy = Math.min(getTerrainMeshHeight(sx, sz, envMode), waterY);
       const h = 1.35 + rng() * 0.95;
 
       const blade = normalizeForMerge(new THREE.ConeGeometry(0.045, h, 4, 2));

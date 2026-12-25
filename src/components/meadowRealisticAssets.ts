@@ -252,7 +252,8 @@ export function createGrassBladeGeometry(): THREE.BufferGeometry {
 
     for (let i = 0; i <= segments; i++) {
       const t = i / segments;
-      const y = t * hScale;
+      // Extend the root slightly below y=0 so angled/outer blades stay anchored into sloped hills
+      const y = i === 0 ? -0.1 : t * hScale;
       const zCurve = Math.pow(t, 1.8) * archScale;
       const halfW = baseWidth * 0.5 * Math.pow(1 - t, 0.72);
       const creaseZ = 0.011 * (1 - t);
