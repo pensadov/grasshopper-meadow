@@ -61,7 +61,7 @@ export const GrasshopperHard: React.FC<GrasshopperModelProps> = ({
   }, [highlighted]);
 
   return (
-    <group>
+    <group position={[0, 0.07, 0]}>
       {/* HEAD */}
       <group position={[0, 0.28, 0.38]} rotation={[0.3, 0, 0]}>
         {/* Main Head */}

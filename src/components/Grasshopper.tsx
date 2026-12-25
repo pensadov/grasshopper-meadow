@@ -8,7 +8,7 @@ import { GrasshopperExtraHard } from './Grasshopper_extra_hard';
 import { GrasshopperUltraHard } from './Grasshopper_ultra_hard';
 import {
   EnvironmentMode,
-  getTerrainHeight,
+  getTerrainMeshHeight,
   WORLD_WALK_BOUND,
   isInsidePond,
   POND_CENTER,
@@ -18,6 +18,57 @@ import {
 const ROAM_WORLD_LIMIT = WORLD_WALK_BOUND - 5;
 const LOCAL_ROAM_RADIUS = 40;
 const RELOCATE_DISTANCE = 48;
+const FOOT_CLEARANCE = 0.014;
+
+/**
+ * Computes exact rendered-triangle ground Y and local YXZ pitch/roll so all six feet
+ * rest cleanly on sloped or creased terrain without clipping into the meadow floor.
+ */
+function getGroundedPose(
+  x: number,
+  z: number,
+  yaw: number,
+  scale: number,
+  envMode: EnvironmentMode
+): { y: number; pitch: number; roll: number } {
+  const hCenter = getTerrainMeshHeight(x, z, envMode);
+  if (envMode === 'basic') {
+    return { y: hCenter + FOOT_CLEARANCE, pitch: 0, roll: 0 };
+  }
+
+  const sinY = Math.sin(yaw);
+  const cosY = Math.cos(yaw);
+  const fwdDist = 0.42 * scale;
+  const backDist = 0.56 * scale;
+  const sideDist = 0.26 * scale;
+
+  const hFwd = getTerrainMeshHeight(x + sinY * fwdDist, z + cosY * fwdDist, envMode);
+  const hBack = getTerrainMeshHeight(x - sinY * backDist, z - cosY * backDist, envMode);
+  const hPlusX = getTerrainMeshHeight(x + cosY * sideDist, z - sinY * sideDist, envMode);
+  const hMinusX = getTerrainMeshHeight(x - cosY * sideDist, z + sinY * sideDist, envMode);
+
+  const pitch = THREE.MathUtils.clamp(-Math.atan2(hFwd - hBack, fwdDist + backDist), -0.55, 0.55);
+  const roll = THREE.MathUtils.clamp(Math.atan2(hPlusX - hMinusX, sideDist * 2), -0.55, 0.55);
+
+  // Lift slightly if straddling a convex crease between terrain triangles so no foot dips below ground
+  const planeFwd = hCenter - Math.tan(pitch) * fwdDist;
+  const planeBack = hCenter + Math.tan(pitch) * backDist;
+  const planePlusX = hCenter + Math.tan(roll) * sideDist;
+  const planeMinusX = hCenter - Math.tan(roll) * sideDist;
+  const maxDeficit = Math.max(
+    0,
+    hFwd - planeFwd,
+    hBack - planeBack,
+    hPlusX - planePlusX,
+    hMinusX - planeMinusX
+  );
+
+  return {
+    y: hCenter + maxDeficit + FOOT_CLEARANCE,
+    pitch,
+    roll,
+  };
+}
 
 function nudgeOutOfPond(x: number, z: number): [number, number] {
   if (!isInsidePond(x, z, 1.6)) return [x, z];
@@ -108,17 +159,18 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
   // Initialize position and rotation once (centered around current player location)
   useEffect(() => {
     if (groupRef.current) {
+      groupRef.current.rotation.order = 'YXZ';
       const focusX = playerFocusRef?.current.x ?? 0;
       const focusZ = playerFocusRef?.current.z ?? 0;
       const [startX, startZ] = nudgeOutOfPond(
         THREE.MathUtils.clamp(focusX + position[0], -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT),
         THREE.MathUtils.clamp(focusZ + position[2], -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT)
       );
-      const startY = getTerrainHeight(startX, startZ, envModeRef.current) + 0.01;
-      groupRef.current.position.set(startX, startY, startZ);
-      groupRef.current.rotation.set(...rotation);
-      initialPos.current.set(startX, startY, startZ);
-      targetPos.current.set(startX, startY, startZ);
+      const startPose = getGroundedPose(startX, startZ, rotation[1], scale, envModeRef.current);
+      groupRef.current.position.set(startX, startPose.y, startZ);
+      groupRef.current.rotation.set(startPose.pitch, rotation[1], startPose.roll);
+      initialPos.current.set(startX, startPose.y, startZ);
+      targetPos.current.set(startX, startPose.y, startZ);
       allPositions.current.set(id, groupRef.current.position);
     }
   }, []);
@@ -138,7 +190,7 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
 
     // Capture current position as start of jump or flight
     initialPos.current.copy(groupRef.current.position);
-    initialPos.current.y = getTerrainHeight(initialPos.current.x, initialPos.current.z, activeEnv);
+    initialPos.current.y = getTerrainMeshHeight(initialPos.current.x, initialPos.current.z, activeEnv) + FOOT_CLEARANCE;
     
     // Use current rotation to determine forward direction
     const currentRot = groupRef.current.rotation.y;
@@ -177,21 +229,21 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
         // Longer, sweeping aerial flight across the meadow
         const spread = 2.6;
         forwardAngle = currentRot + (Math.random() - 0.5) * spread + attempt * 0.7;
-        distance = 10.5 + Math.random() * 7.5;
+        distance = 8.5 + Math.random() * 6.5;
         candX = initialPos.current.x + Math.sin(forwardAngle) * distance;
         candZ = initialPos.current.z + Math.cos(forwardAngle) * distance;
       } else if (seekingShade && targetShade && attempt === 0) {
         const dx = targetShade.pos[0] + (Math.random() - 0.5) * 2.4 - initialPos.current.x;
         const dz = targetShade.pos[2] + (Math.random() - 0.5) * 2.4 - initialPos.current.z;
         forwardAngle = Math.atan2(dx, dz);
-        distance = Math.min(6.4, Math.hypot(dx, dz));
+        distance = Math.min(5.2, Math.hypot(dx, dz));
         candX = initialPos.current.x + Math.sin(forwardAngle) * distance;
         candZ = initialPos.current.z + Math.cos(forwardAngle) * distance;
       } else {
         // Moderate regular hops
         const spread = isUserInitiated ? (attempt === 0 ? 0 : 0.6) : 1.4;
         forwardAngle = currentRot + (Math.random() - 0.5) * spread + (attempt > 2 ? Math.PI * 0.5 : 0);
-        distance = 3.8 + Math.random() * 4.0;
+        distance = 2.6 + Math.random() * 2.8;
         candX = initialPos.current.x + Math.sin(forwardAngle) * distance;
         candZ = initialPos.current.z + Math.cos(forwardAngle) * distance;
       }
@@ -205,7 +257,7 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
         if (followed || outOfWorld) {
           // Turn inward from world edge while allowing free roaming across the hills
           const inwardAngle = Math.atan2(centerX - initialPos.current.x, centerZ - initialPos.current.z) + (Math.random() - 0.5) * 1.4;
-          const stepDist = triggerFlight ? 10 + Math.random() * 7 : 4.2 + Math.random() * 3.8;
+          const stepDist = triggerFlight ? 8.5 + Math.random() * 6 : 3.0 + Math.random() * 2.8;
           candX = THREE.MathUtils.clamp(initialPos.current.x + Math.sin(inwardAngle) * stepDist, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT);
           candZ = THREE.MathUtils.clamp(initialPos.current.z + Math.cos(inwardAngle) * stepDist, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT);
         } else {
@@ -235,7 +287,7 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
       }
 
       if (isUserInitiated) {
-        if (nearestDist >= 1.5 || attempt === attempts - 1) {
+        if (nearestDist >= 1.2 || attempt === attempts - 1) {
           finalTargetX = candX;
           finalTargetZ = candZ;
           finalForwardAngle = forwardAngle;
@@ -262,18 +314,18 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
       return; // Pause jump if no clear spot found
     }
 
-    const landingY = getTerrainHeight(finalTargetX, finalTargetZ, activeEnv);
-    targetPos.current.set(finalTargetX, landingY, finalTargetZ);
+    const landingPose = getGroundedPose(finalTargetX, finalTargetZ, finalForwardAngle, scale, activeEnv);
+    targetPos.current.set(finalTargetX, landingPose.y, finalTargetZ);
 
     // Configure trajectory parameters for hop vs. sustained flight
     isFlightActive.current = triggerFlight;
     if (triggerFlight) {
-      flightDuration.current = 1.35 + Math.random() * 0.45;
-      flightHeight.current = 3.6 + Math.random() * 1.4;
-      flightLateralCurve.current = (Math.random() - 0.5) * 3.0;
+      flightDuration.current = 1.25 + Math.random() * 0.4;
+      flightHeight.current = 2.7 + Math.random() * 1.1;
+      flightLateralCurve.current = (Math.random() - 0.5) * 2.6;
     } else {
-      flightDuration.current = 0.46;
-      flightHeight.current = 2.3 + Math.random() * 0.9;
+      flightDuration.current = 0.42;
+      flightHeight.current = 1.45 + Math.random() * 0.65;
       flightLateralCurve.current = 0;
     }
     setIsFlying(triggerFlight);
@@ -369,8 +421,8 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
         const cruiseArc = Math.sin(Math.pow(t, 0.78) * Math.PI);
         const wingBob = Math.sin(t * Math.PI * 5) * 0.12 * Math.sin(t * Math.PI);
         const arcY = cruiseArc * height + wingBob;
-        const groundAtCurrent = getTerrainHeight(groupRef.current.position.x, groupRef.current.position.z, activeEnv);
-        groupRef.current.position.y = Math.max(groundAtCurrent + 0.01, groupRef.current.position.y + arcY);
+        const groundAtCurrent = getTerrainMeshHeight(groupRef.current.position.x, groupRef.current.position.z, activeEnv);
+        groupRef.current.position.y = Math.max(groundAtCurrent + FOOT_CLEARANCE, groupRef.current.position.y + arcY);
 
         // Steer nose gently along instantaneous flight tangent & bank into turn
         const tangentLat = Math.PI * Math.cos(t * Math.PI) * flightLateralCurve.current;
@@ -388,8 +440,8 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
       } else {
         // Parabolic hop arc (y = -4h(t-0.5)^2 + h)
         const arcY = -4 * height * Math.pow(t - 0.5, 2) + height;
-        const groundAtCurrent = getTerrainHeight(groupRef.current.position.x, groupRef.current.position.z, activeEnv);
-        groupRef.current.position.y = Math.max(groundAtCurrent + 0.01, groupRef.current.position.y + arcY);
+        const groundAtCurrent = getTerrainMeshHeight(groupRef.current.position.x, groupRef.current.position.z, activeEnv);
+        groupRef.current.position.y = Math.max(groundAtCurrent + FOOT_CLEARANCE, groupRef.current.position.y + arcY);
 
         groupRef.current.rotation.y = targetRotation.current;
         groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, 0, 0.25);
@@ -406,13 +458,19 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
       }
 
       if (t >= 1) {
-        const finalGroundY = getTerrainHeight(groupRef.current.position.x, groupRef.current.position.z, activeEnv);
+        const landedPose = getGroundedPose(
+          groupRef.current.position.x,
+          groupRef.current.position.z,
+          groupRef.current.rotation.y,
+          scale,
+          activeEnv
+        );
         setBehavior('IDLE');
         setIsFlying(false);
         isFlightActive.current = false;
-        groupRef.current.rotation.x = 0;
-        groupRef.current.rotation.z = 0;
-        groupRef.current.position.y = finalGroundY + 0.01;
+        groupRef.current.rotation.x = landedPose.pitch;
+        groupRef.current.rotation.z = landedPose.roll;
+        groupRef.current.position.y = landedPose.y;
         groupRef.current.scale.set(scale, scale, scale);
         initialPos.current.copy(groupRef.current.position);
       }
@@ -424,7 +482,16 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
       diff = Math.atan2(Math.sin(diff), Math.cos(diff));
       
       groupRef.current.rotation.y += diff * 0.1;
-      groupRef.current.position.y = getTerrainHeight(groupRef.current.position.x, groupRef.current.position.z, activeEnv) + 0.01;
+      const turnPose = getGroundedPose(
+        groupRef.current.position.x,
+        groupRef.current.position.z,
+        groupRef.current.rotation.y,
+        scale,
+        activeEnv
+      );
+      groupRef.current.position.y = turnPose.y;
+      groupRef.current.rotation.x = THREE.MathUtils.lerp(groupRef.current.rotation.x, turnPose.pitch, 0.2);
+      groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, turnPose.roll, 0.2);
       
       // Subtle leg movement while turning
       const turnTwitch = Math.sin(state.clock.getElapsedTime() * 15) * 0.05;
@@ -485,35 +552,23 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
 
           px = bestX;
           pz = bestZ;
-          const nextY = getTerrainHeight(px, pz, activeEnv) + 0.01;
           const nextYaw = Math.random() * Math.PI * 2;
-          groupRef.current.position.set(px, nextY, pz);
-          groupRef.current.rotation.set(0, nextYaw, 0);
-          initialPos.current.set(px, nextY, pz);
-          targetPos.current.set(px, nextY, pz);
+          const nextPose = getGroundedPose(px, pz, nextYaw, scale, activeEnv);
+          groupRef.current.position.set(px, nextPose.y, pz);
+          groupRef.current.rotation.set(nextPose.pitch, nextYaw, nextPose.roll);
+          initialPos.current.set(px, nextPose.y, pz);
+          targetPos.current.set(px, nextPose.y, pz);
           targetRotation.current = nextYaw;
           allPositions.current.set(id, groupRef.current.position);
         }
       }
 
-      const groundY = getTerrainHeight(px, pz, activeEnv);
-      groupRef.current.position.y = groundY + 0.01; // Lock slightly above ground to prevent shadow z-fighting
-
-      const idleBreath = Math.sin(now * 2) * 0.01;
+      const idleBreath = Math.sin(now * 2) * 0.008;
+      const grounded = getGroundedPose(px, pz, groupRef.current.rotation.y, scale, activeEnv);
+      groupRef.current.position.y = grounded.y;
       if (activeEnv === 'realistic') {
-        const yaw = groupRef.current.rotation.y;
-        const fx = Math.sin(yaw) * 0.35;
-        const fz = Math.cos(yaw) * 0.35;
-        const rx = Math.cos(yaw) * 0.25;
-        const rz = -Math.sin(yaw) * 0.25;
-        const hFwd = getTerrainHeight(px + fx, pz + fz, activeEnv);
-        const hBack = getTerrainHeight(px - fx, pz - fz, activeEnv);
-        const hPlusX = getTerrainHeight(px + rx, pz + rz, activeEnv);
-        const hMinusX = getTerrainHeight(px - rx, pz - rz, activeEnv);
-        const slopePitch = -Math.atan2(hFwd - hBack, 0.7);
-        const slopeRoll = Math.atan2(hPlusX - hMinusX, 0.5);
-        groupRef.current.rotation.x = THREE.MathUtils.lerp(groupRef.current.rotation.x, slopePitch, 0.15);
-        groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, slopeRoll + idleBreath, 0.15);
+        groupRef.current.rotation.x = THREE.MathUtils.lerp(groupRef.current.rotation.x, grounded.pitch, 0.2);
+        groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, grounded.roll + idleBreath, 0.2);
       } else {
         groupRef.current.rotation.x = THREE.MathUtils.lerp(groupRef.current.rotation.x, 0, 0.2);
         groupRef.current.rotation.z = idleBreath;
@@ -523,7 +578,7 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
       if (jumpingEnabled && !isJumpPending.current) {
         for (const [otherId, otherPos] of allPositions.current.entries()) {
           if (otherId === id) continue;
-          if (groupRef.current.position.distanceTo(otherPos) < 1.8) {
+          if (groupRef.current.position.distanceTo(otherPos) < 1.15) {
             // Someone is too close! Jump away after a tiny delay
             isJumpPending.current = true;
             setTimeout(() => jump(false), 120 + Math.random() * 240);
@@ -611,7 +666,7 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
           setHovered(false);
         }}
       >
-        <boxGeometry args={[0.8, 1.0, 1.5]} />
+        <boxGeometry args={[1.05, 1.15, 1.75]} />
         <meshBasicMaterial visible={false} />
       </mesh>
       {mode === 'easy' ? (

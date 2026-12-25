@@ -5,6 +5,7 @@ import {
   getTerrainHeight,
   getTerrainNormal,
   WORLD_TERRAIN_SIZE,
+  TERRAIN_SEGMENTS,
   getPondNormalizedDist,
   isInsidePond,
   getDistanceToFootpath,
@@ -185,12 +186,11 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       textures.groundBump.repeat.set(texRepeat, texRepeat);
 
       // Expansive rolling hills terrain mesh (760x760)
-      const terrainSegs = IS_MOBILE_DEVICE ? 72 : 128;
       const terrainGeo = new THREE.PlaneGeometry(
         WORLD_TERRAIN_SIZE,
         WORLD_TERRAIN_SIZE,
-        terrainSegs,
-        terrainSegs
+        TERRAIN_SEGMENTS,
+        TERRAIN_SEGMENTS
       );
       terrainGeo.rotateX(-Math.PI / 2);
       const tPos = terrainGeo.attributes.position;
