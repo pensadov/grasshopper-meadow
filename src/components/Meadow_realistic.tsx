@@ -25,15 +25,20 @@ import {
   createFernClusterGeometry,
   createBroadleafTreeGeometries,
   createConiferTreeGeometries,
+  createLeafClusterTexture,
+  createContactShadowTexture,
   generateMeadowTrees,
   applyMeadowWind,
   applyAntiTileTerrain,
+  MeadowWindUniforms,
 } from './meadowRealisticAssets';
 
 interface MeadowRealisticProps {
   shadeSpots?: { pos: number[]; radius: number; type: string }[];
   paused?: boolean;
   playerFocusRef?: React.MutableRefObject<THREE.Vector3>;
+  playerPosRef?: React.MutableRefObject<THREE.Vector3>;
+  bugPositionsRef?: React.MutableRefObject<Map<number, THREE.Vector3>>;
   timeOfDay?: TimeOfDay;
 }
 
@@ -53,6 +58,13 @@ const DETAIL_PATCH_SIZE = 152;
 const DETAIL_HALF_PATCH = DETAIL_PATCH_SIZE * 0.5;
 
 const UP_VEC = new THREE.Vector3(0, 1, 0);
+
+const CONTACT_SHADOW_OPACITY: Record<TimeOfDay, number> = {
+  morning: 0.56,
+  afternoon: 0.62,
+  golden: 0.5,
+  dusk: 0.36,
+};
 
 interface StreamingLayerData {
   count: number;
@@ -85,7 +97,14 @@ function createLayerData(count: number, patchSize: number): StreamingLayerData {
 }
 
 export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
-  ({ shadeSpots = [], paused = false, playerFocusRef, timeOfDay = 'golden' }) => {
+  ({
+    shadeSpots = [],
+    paused = false,
+    playerFocusRef,
+    playerPosRef,
+    bugPositionsRef,
+    timeOfDay = 'golden',
+  }) => {
     const { scene } = useThree();
 
     const grassRef = useRef<THREE.InstancedMesh>(null);
@@ -108,6 +127,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
     const broadleafFoliageRef = useRef<THREE.InstancedMesh>(null);
     const coniferTrunkRef = useRef<THREE.InstancedMesh>(null);
     const coniferFoliageRef = useRef<THREE.InstancedMesh>(null);
+    const contactShadowRef = useRef<THREE.InstancedMesh>(null);
 
     const sunLightRef = useRef<THREE.DirectionalLight>(null);
     const hemiLightRef = useRef<THREE.HemisphereLight>(null);
@@ -116,6 +136,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
     const lastStreamCenterRef = useRef({ x: 0, z: 0 });
     const lastLightCenterRef = useRef({ x: 0, z: 0 });
     const currentSunOffsetRef = useRef(new THREE.Vector3(...TIME_OF_DAY_PRESETS[timeOfDay].sunOffset));
+    const bugLandingStateRef = useRef<Map<number, { wasAirborne: boolean; boost: number }>>(new Map());
 
     const lightTargets = useMemo(() => {
       const p = TIME_OF_DAY_PRESETS[timeOfDay];
@@ -127,6 +148,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         hemiGround: new THREE.Color(p.hemiGround),
         hemiIntensity: p.hemiIntensity,
         fogColor: new THREE.Color(p.fogColor),
+        contactShadowOpacity: CONTACT_SHADOW_OPACITY[timeOfDay],
       };
     }, [timeOfDay]);
 
@@ -154,11 +176,15 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       leaf: StreamingLayerData;
     } | null>(null);
 
-    // Shared wind time + player focus uniforms updated in useFrame
-    const windUniforms = useMemo(
+    // Shared wind time, player focus/footstep position, and nearest grasshopper parting spots
+    const windUniforms = useMemo<MeadowWindUniforms>(
       () => ({
         uTime: { value: 0 },
         uFocus: { value: new THREE.Vector2(0, 0) },
+        uPlayerPos: { value: new THREE.Vector3(9999, 0, 9999) },
+        uBugSpots: {
+          value: Array.from({ length: 6 }, () => new THREE.Vector4(0, -100, 0, 1.0)),
+        },
       }),
       []
     );
@@ -270,9 +296,10 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         mat: THREE.MeshStandardMaterial,
         strength: number,
         key: string,
-        fadeEnd: number
+        fadeEnd: number,
+        enableInteract = false
       ) => {
-        applyMeadowWind(mat, windUniforms, strength, key, fadeEnd);
+        applyMeadowWind(mat, windUniforms, strength, key, fadeEnd, enableInteract);
       };
 
       const foliageFadeEnd = FOLIAGE_HALF_PATCH - 4;
@@ -285,7 +312,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         envMapIntensity: 0,
         side: THREE.DoubleSide,
       });
-      attachWind(grassMat, 0.11, 'blade', foliageFadeEnd);
+      attachWind(grassMat, 0.11, 'blade', foliageFadeEnd, true);
 
       const stalkMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
@@ -294,7 +321,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         envMapIntensity: 0,
         side: THREE.DoubleSide,
       });
-      attachWind(stalkMat, 0.16, 'stalk', foliageFadeEnd);
+      attachWind(stalkMat, 0.16, 'stalk', foliageFadeEnd, true);
 
       const flowerStemMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
@@ -302,7 +329,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         envMapIntensity: 0,
         side: THREE.DoubleSide,
       });
-      attachWind(flowerStemMat, 0.12, 'fstem', detailFadeEnd);
+      attachWind(flowerStemMat, 0.12, 'fstem', detailFadeEnd, true);
 
       const daisyPetalMat = new THREE.MeshStandardMaterial({
         color: '#f8fafc',
@@ -311,14 +338,14 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         envMapIntensity: 0,
         side: THREE.DoubleSide,
       });
-      attachWind(daisyPetalMat, 0.12, 'dpetal', detailFadeEnd);
+      attachWind(daisyPetalMat, 0.12, 'dpetal', detailFadeEnd, true);
 
       const daisyCenterMat = new THREE.MeshStandardMaterial({
         color: '#eab308',
         roughness: 0.88,
         envMapIntensity: 0,
       });
-      attachWind(daisyCenterMat, 0.12, 'dcenter', detailFadeEnd);
+      attachWind(daisyCenterMat, 0.12, 'dcenter', detailFadeEnd, true);
 
       const buttercupMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
@@ -327,17 +354,18 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         envMapIntensity: 0,
         side: THREE.DoubleSide,
       });
-      attachWind(buttercupMat, 0.12, 'buttercup', detailFadeEnd);
+      attachWind(buttercupMat, 0.12, 'buttercup', detailFadeEnd, true);
 
       const cloverHeadMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
         roughness: 0.78,
         envMapIntensity: 0,
       });
-      attachWind(cloverHeadMat, 0.12, 'clover', detailFadeEnd);
+      attachWind(cloverHeadMat, 0.12, 'clover', detailFadeEnd, true);
 
       const broadleafTree = createBroadleafTreeGeometries();
       const coniferTree = createConiferTreeGeometries();
+      const leafClusterTex = createLeafClusterTexture();
 
       const treeTrunkMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
@@ -346,13 +374,38 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         envMapIntensity: 0,
       });
 
-      const treeFoliageMat = new THREE.MeshStandardMaterial({
+      const broadleafFoliageMat = new THREE.MeshStandardMaterial({
+        map: leafClusterTex,
+        alphaTest: 0.44,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+        roughness: 0.84,
+        metalness: 0.01,
+        envMapIntensity: 0,
+      });
+      attachWind(broadleafFoliageMat, 0.045, 'broadleaf', 0, false);
+
+      const coniferFoliageMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
         roughness: 0.82,
         metalness: 0.01,
         envMapIntensity: 0,
       });
-      attachWind(treeFoliageMat, 0.04, 'tree', 0);
+      attachWind(coniferFoliageMat, 0.035, 'conifer', 0, false);
+
+      const contactShadowTex = createContactShadowTexture();
+      const contactShadowGeo = new THREE.PlaneGeometry(1, 1);
+      contactShadowGeo.rotateX(-Math.PI / 2);
+      const contactShadowMat = new THREE.MeshBasicMaterial({
+        map: contactShadowTex,
+        transparent: true,
+        opacity: CONTACT_SHADOW_OPACITY.golden,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+        fog: true,
+      });
 
       return {
         textures,
@@ -367,7 +420,10 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         broadleafTree,
         coniferTree,
         treeTrunkMat,
-        treeFoliageMat,
+        broadleafFoliageMat,
+        coniferFoliageMat,
+        contactShadowGeo,
+        contactShadowMat,
         grassMat,
         stalkMat,
         flowerStemMat,
@@ -387,8 +443,13 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           shadeRockVariants.forEach((r) => r.dispose());
           broadleafTree.dispose();
           coniferTree.dispose();
+          leafClusterTex.dispose();
           treeTrunkMat.dispose();
-          treeFoliageMat.dispose();
+          broadleafFoliageMat.dispose();
+          coniferFoliageMat.dispose();
+          contactShadowTex.dispose();
+          contactShadowGeo.dispose();
+          contactShadowMat.dispose();
           grassMat.dispose();
           stalkMat.dispose();
           flowerStemMat.dispose();
@@ -449,6 +510,57 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       populateSpecies(treeGroups.broadleaf, broadleafTrunkRef.current, broadleafFoliageRef.current);
       populateSpecies(treeGroups.conifer, coniferTrunkRef.current, coniferFoliageRef.current);
     }, [treeGroups]);
+
+    const contactShadowCount =
+      treeGroups.broadleaf.length * 2 + treeGroups.conifer.length * 2 + shadeSpots.length;
+
+    // Populate soft terrain-aligned ambient occlusion ground shadows under trees, boulders, and ferns
+    useEffect(() => {
+      const mesh = contactShadowRef.current;
+      if (!mesh || contactShadowCount === 0) return;
+
+      const matrix = new THREE.Matrix4();
+      const pos = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      const slopeQuat = new THREE.Quaternion();
+      const yawQuat = new THREE.Quaternion();
+      const scl = new THREE.Vector3();
+      const normal = new THREE.Vector3();
+      let idx = 0;
+
+      const placeShadow = (x: number, z: number, diameterX: number, diameterZ: number, yaw: number, lift: number) => {
+        const y = getTerrainMeshHeight(x, z, 'realistic') + lift;
+        getTerrainNormal(x, z, 'realistic', normal);
+        slopeQuat.setFromUnitVectors(UP_VEC, normal);
+        yawQuat.setFromAxisAngle(UP_VEC, yaw);
+        quat.copy(slopeQuat).multiply(yawQuat);
+        pos.set(x, y, z);
+        scl.set(diameterX, 1, diameterZ);
+        matrix.compose(pos, quat, scl);
+        mesh.setMatrixAt(idx++, matrix);
+      };
+
+      // Broadleaf oaks: wide dappled canopy AO + tight trunk-root contact shadow
+      for (const t of treeGroups.broadleaf) {
+        placeShadow(t.x, t.z, t.scale * 7.6, t.scale * 7.2, t.rotY, 0.065);
+        placeShadow(t.x, t.z, t.scale * 2.4, t.scale * 2.4, t.rotY + 1.1, 0.045);
+      }
+
+      // Evergreen conifers: soft lower-bough AO + tight base shadow
+      for (const t of treeGroups.conifer) {
+        placeShadow(t.x, t.z, t.scale * 5.8, t.scale * 5.8, t.rotY, 0.06);
+        placeShadow(t.x, t.z, t.scale * 2.0, t.scale * 2.0, t.rotY + 0.7, 0.042);
+      }
+
+      // Shade boulders & fern clusters
+      for (let i = 0; i < shadeSpots.length; i++) {
+        const spot = shadeSpots[i];
+        const diameter = spot.type === 'rock' ? spot.radius * 1.48 : spot.radius * 1.38;
+        placeShadow(spot.pos[0], spot.pos[2], diameter, diameter * 0.94, i * 1.37, 0.042);
+      }
+
+      mesh.instanceMatrix.needsUpdate = true;
+    }, [treeGroups, shadeSpots, contactShadowCount]);
 
     const composeTerrainAlignedMatrix = (
       x: number,
@@ -802,15 +914,116 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       }
     };
 
-    // Animate gentle meadow breeze + stream foliage & sun shadow frustum around player
+    // Animate gentle meadow breeze, grass parting, contact shadow transitions, & streaming foliage
     useFrame((state, delta) => {
       if (paused) return;
       windUniforms.uTime.value = state.clock.getElapsedTime();
+
+      const dt = Math.min(delta, 0.1);
 
       if (!playerFocusRef) return;
       const px = playerFocusRef.current.x;
       const pz = playerFocusRef.current.z;
       windUniforms.uFocus.value.set(px, pz);
+
+      if (playerPosRef) {
+        windUniforms.uPlayerPos.value.copy(playerPosRef.current);
+      } else {
+        windUniforms.uPlayerPos.value.copy(playerFocusRef.current);
+      }
+
+      // Feed up to 6 nearest grounded/landing grasshoppers into grass parting uniforms
+      const spots = windUniforms.uBugSpots.value;
+      const bugMap = bugPositionsRef?.current;
+      if (bugMap && bugMap.size > 0) {
+        const landState = bugLandingStateRef.current;
+        const playerX = windUniforms.uPlayerPos.value.x;
+        const playerZ = windUniforms.uPlayerPos.value.z;
+
+        // Track top 6 nearest grounded/landing bugs without allocating per frame
+        const bestDistSq = [Infinity, Infinity, Infinity, Infinity, Infinity, Infinity];
+        const bestX = [0, 0, 0, 0, 0, 0];
+        const bestZ = [0, 0, 0, 0, 0, 0];
+        const bestStr = [0, 0, 0, 0, 0, 0];
+        const bestRad = [1, 1, 1, 1, 1, 1];
+        let count = 0;
+
+        bugMap.forEach((pos, id) => {
+          const bdx = pos.x - playerX;
+          const bdz = pos.z - playerZ;
+          const dSq = bdx * bdx + bdz * bdz;
+          if (dSq > 676) return; // > 26 units from player: out of local detail view
+
+          const groundY = getTerrainMeshHeight(pos.x, pos.z, 'realistic');
+          const airHeight = pos.y - groundY;
+          let st = landState.get(id);
+          if (!st) {
+            st = { wasAirborne: false, boost: 0 };
+            landState.set(id, st);
+          }
+
+          if (airHeight > 0.18) {
+            st.wasAirborne = true;
+            st.boost = Math.max(0, st.boost - dt * 2.5);
+            return;
+          }
+
+          if (st.wasAirborne) {
+            st.wasAirborne = false;
+            st.boost = 1.0; // Fresh landing bends nearby grass slightly wider and deeper
+          } else if (st.boost > 0) {
+            st.boost = Math.max(0, st.boost - dt * 1.35);
+          }
+
+          const strength = 0.55 + st.boost * 0.45;
+          const radius = 0.92 + st.boost * 0.38;
+
+          if (count < 6) {
+            let insertAt = count;
+            while (insertAt > 0 && dSq < bestDistSq[insertAt - 1]) {
+              bestDistSq[insertAt] = bestDistSq[insertAt - 1];
+              bestX[insertAt] = bestX[insertAt - 1];
+              bestZ[insertAt] = bestZ[insertAt - 1];
+              bestStr[insertAt] = bestStr[insertAt - 1];
+              bestRad[insertAt] = bestRad[insertAt - 1];
+              insertAt--;
+            }
+            bestDistSq[insertAt] = dSq;
+            bestX[insertAt] = pos.x;
+            bestZ[insertAt] = pos.z;
+            bestStr[insertAt] = strength;
+            bestRad[insertAt] = radius;
+            count++;
+          } else if (dSq < bestDistSq[5]) {
+            let insertAt = 5;
+            while (insertAt > 0 && dSq < bestDistSq[insertAt - 1]) {
+              bestDistSq[insertAt] = bestDistSq[insertAt - 1];
+              bestX[insertAt] = bestX[insertAt - 1];
+              bestZ[insertAt] = bestZ[insertAt - 1];
+              bestStr[insertAt] = bestStr[insertAt - 1];
+              bestRad[insertAt] = bestRad[insertAt - 1];
+              insertAt--;
+            }
+            bestDistSq[insertAt] = dSq;
+            bestX[insertAt] = pos.x;
+            bestZ[insertAt] = pos.z;
+            bestStr[insertAt] = strength;
+            bestRad[insertAt] = radius;
+          }
+        });
+
+        for (let i = 0; i < 6; i++) {
+          if (i < count) {
+            spots[i].set(bestX[i], bestZ[i], bestStr[i], bestRad[i]);
+          } else {
+            spots[i].set(0, -100, 0, 1.0);
+          }
+        }
+      } else {
+        for (let i = 0; i < 6; i++) {
+          spots[i].set(0, -100, 0, 1.0);
+        }
+      }
 
       // Wrap foliage layers whenever player walks > 6 units from previous center
       const dx = px - lastStreamCenterRef.current.x;
@@ -835,10 +1048,14 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         streamLayer(l.leaf, px, pz, [leafRef.current]);
       }
 
-      // Smoothly transition sun angle, light colors, and fog for time of day
-      const dt = Math.min(delta, 0.1);
+      // Smoothly transition sun angle, light colors, contact shadows, and fog for time of day
       const blend = 1 - Math.exp(-3.2 * dt);
       currentSunOffsetRef.current.lerp(lightTargets.sunOffset, blend);
+      assets.contactShadowMat.opacity = THREE.MathUtils.lerp(
+        assets.contactShadowMat.opacity,
+        lightTargets.contactShadowOpacity,
+        blend
+      );
 
       if (hemiLightRef.current) {
         hemiLightRef.current.color.lerp(lightTargets.hemiSky, blend);
@@ -894,6 +1111,16 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           {/* Expansive Rolling Meadow Hills Terrain */}
           <mesh geometry={assets.terrainGeo} material={assets.terrainMat} receiveShadow />
 
+          {/* Soft Ambient-Occlusion Ground Contact Shadows under Trees, Boulders & Ferns */}
+          {contactShadowCount > 0 && (
+            <instancedMesh
+              ref={contactShadowRef}
+              args={[assets.contactShadowGeo, assets.contactShadowMat, contactShadowCount]}
+              frustumCulled={false}
+              renderOrder={-1}
+            />
+          )}
+
           {/* Procedural Broadleaf Oaks & Evergreen Conifers across the Hills */}
           {treeGroups.broadleaf.length > 0 && (
             <>
@@ -906,7 +1133,11 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
               />
               <instancedMesh
                 ref={broadleafFoliageRef}
-                args={[assets.broadleafTree.foliage, assets.treeFoliageMat, treeGroups.broadleaf.length]}
+                args={[
+                  assets.broadleafTree.foliage,
+                  assets.broadleafFoliageMat,
+                  treeGroups.broadleaf.length,
+                ]}
                 castShadow={!IS_MOBILE_DEVICE}
                 receiveShadow
                 frustumCulled={false}
@@ -924,7 +1155,11 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
               />
               <instancedMesh
                 ref={coniferFoliageRef}
-                args={[assets.coniferTree.foliage, assets.treeFoliageMat, treeGroups.conifer.length]}
+                args={[
+                  assets.coniferTree.foliage,
+                  assets.coniferFoliageMat,
+                  treeGroups.conifer.length,
+                ]}
                 castShadow={!IS_MOBILE_DEVICE}
                 receiveShadow
                 frustumCulled={false}
