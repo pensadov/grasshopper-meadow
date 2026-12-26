@@ -1129,6 +1129,8 @@ export default function App() {
                   shadeSpots={SHADE_SPOTS}
                   paused={analyzeMode}
                   playerFocusRef={playerFocusRef}
+                  playerPosRef={playerPosRef}
+                  bugPositionsRef={positionsRef}
                   timeOfDay={timeOfDay}
                 />
               )}

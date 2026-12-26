@@ -661,19 +661,36 @@ export function createFernClusterGeometry(): THREE.BufferGeometry {
  * Injects gentle spatial wind sway and smooth circular distance tapering around the player
  * into a MeshStandardMaterial without losing PBR lighting/shadows.
  */
+export interface MeadowWindUniforms {
+  uTime: { value: number };
+  uFocus?: { value: THREE.Vector2 };
+  uPlayerPos?: { value: THREE.Vector3 };
+  uBugSpots?: { value: THREE.Vector4[] };
+}
+
 export function applyMeadowWind(
   material: THREE.MeshStandardMaterial,
-  windUniforms: { uTime: { value: number }; uFocus?: { value: THREE.Vector2 } },
+  windUniforms: MeadowWindUniforms,
   swayStrength = 0.13,
   _cacheSuffix = 'grass',
-  fadeEnd = 0
+  fadeEnd = 0,
+  enableInteract = false
 ): void {
-  material.customProgramCacheKey = () => 'meadow-wind-v2';
+  material.customProgramCacheKey = () =>
+    enableInteract ? 'meadow-wind-interact-v3' : 'meadow-wind-v3';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = windUniforms.uTime;
     shader.uniforms.uWindStrength = { value: swayStrength };
     shader.uniforms.uWindFocus = windUniforms.uFocus ?? { value: new THREE.Vector2(0, 0) };
     shader.uniforms.uFadeEnd = { value: fadeEnd };
+    if (enableInteract) {
+      shader.uniforms.uPlayerPos = windUniforms.uPlayerPos ?? {
+        value: new THREE.Vector3(0, -100, 0),
+      };
+      shader.uniforms.uBugSpots = windUniforms.uBugSpots ?? {
+        value: Array.from({ length: 6 }, () => new THREE.Vector4(0, -100, 0, 1)),
+      };
+    }
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -682,7 +699,13 @@ export function applyMeadowWind(
         uniform float uWindTime;
         uniform float uWindStrength;
         uniform vec2 uWindFocus;
-        uniform float uFadeEnd;`
+        uniform float uFadeEnd;
+        ${
+          enableInteract
+            ? `uniform vec3 uPlayerPos;
+        uniform vec4 uBugSpots[6];`
+            : ''
+        }`
       )
       .replace(
         '#include <begin_vertex>',
@@ -699,12 +722,62 @@ export function applyMeadowWind(
           fadeScale = 1.0 - smoothstep(uFadeEnd * 0.62, uFadeEnd, focusDist);
         }
         transformed *= fadeScale;
-        float windH = pow(max(clamp(position.y, 0.0, 2.0), 0.0001), 1.55);
+        float clampedH = clamp(position.y, 0.0, 2.0);
+        float windH = clampedH * sqrt(max(clampedH, 0.0001));
         float gustWave = sin(uWindTime * 1.45 + windWorldXZ.x * 0.24 + windWorldXZ.y * 0.18);
         float microFlutter = cos(uWindTime * 3.1 + windWorldXZ.x * 0.85 - windWorldXZ.y * 0.72) * 0.35;
         float sway = (gustWave + microFlutter) * uWindStrength * windH * fadeScale;
         transformed.x += sway;
-        transformed.z += sway * 0.55;`
+        transformed.z += sway * 0.55;
+        ${
+          enableInteract
+            ? `
+        // Subtle grass parting around player footsteps & nearby landing/resting grasshoppers
+        float bendH = smoothstep(0.02, 0.95, clampedH) * fadeScale;
+        if (bendH > 0.001) {
+          vec2 pushWorld = vec2(0.0);
+          float flatten = 0.0;
+
+          vec2 fromPlayer = windWorldXZ - uPlayerPos.xz;
+          float pDist = length(fromPlayer);
+          float pMask = 1.0 - smoothstep(0.18, 1.95, pDist);
+          if (pMask > 0.001) {
+            vec2 pDir = fromPlayer / max(pDist, 0.05);
+            pushWorld += pDir * (pMask * 0.52);
+            flatten = max(flatten, pMask * 0.42);
+          }
+
+          for (int b = 0; b < 6; b++) {
+            vec4 bs = uBugSpots[b];
+            if (bs.z > 0.01) {
+              vec2 fromBug = windWorldXZ - bs.xy;
+              float bDist = length(fromBug);
+              float bMask = (1.0 - smoothstep(0.08, bs.w, bDist)) * bs.z;
+              if (bMask > 0.001) {
+                vec2 bDir = fromBug / max(bDist, 0.05);
+                pushWorld += bDir * (bMask * 0.36);
+                flatten = max(flatten, bMask * 0.34);
+              }
+            }
+          }
+
+          if (flatten > 0.001) {
+            #ifdef USE_INSTANCING
+              vec2 colX = vec2(instanceMatrix[0][0], instanceMatrix[0][2]);
+              vec2 colZ = vec2(instanceMatrix[2][0], instanceMatrix[2][2]);
+              float scaleX = max(length(colX), 0.15);
+              float scaleZ = max(length(colZ), 0.15);
+              transformed.x += (dot(pushWorld, colX / scaleX) / scaleX) * bendH;
+              transformed.z += (dot(pushWorld, colZ / scaleZ) / scaleZ) * bendH;
+            #else
+              transformed.x += pushWorld.x * bendH;
+              transformed.z += pushWorld.y * bendH;
+            #endif
+            transformed.y *= (1.0 - flatten * bendH);
+          }
+        }`
+            : ''
+        }`
       );
   };
   material.needsUpdate = true;
@@ -909,12 +982,163 @@ function buildTaperedBranch(
 }
 
 /**
- * Natural meadow broadleaf oak/maple tree (separate trunk+boughs and layered leafy crown).
+ * Paints a lush, painterly cluster of overlapping broadleaf oak/meadow leaves onto
+ * an alpha-tested 256x256 texture with crisp leafy perimeter silhouettes and sunlit gaps.
+ */
+export function createLeafClusterTexture(): THREE.Texture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rng = mulberry32(77813);
+
+  ctx.clearRect(0, 0, size, size);
+
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+
+  const drawLeaf = (
+    x: number,
+    y: number,
+    ang: number,
+    len: number,
+    wid: number,
+    fill: string,
+    highlight: string
+  ) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(ang);
+
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.moveTo(0, -len * 0.52);
+    ctx.bezierCurveTo(wid * 0.95, -len * 0.3, wid * 0.9, len * 0.28, 0, len * 0.52);
+    ctx.bezierCurveTo(-wid * 0.9, len * 0.28, -wid * 0.95, -len * 0.3, 0, -len * 0.52);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle sunlit upper-half sheen / midrib accent
+    ctx.strokeStyle = highlight;
+    ctx.lineWidth = Math.max(1.2, wid * 0.1);
+    ctx.beginPath();
+    ctx.moveTo(0, -len * 0.36);
+    ctx.lineTo(0, len * 0.34);
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
+  // 1. Soft dense inner foliage core (high-value neutral-sage so vertexColors + instance tints carry the hue cleanly)
+  const coreLeaves = 22;
+  for (let i = 0; i < coreLeaves; i++) {
+    const a = (i / coreLeaves) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+    const r = rng() * size * 0.16;
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    const len = 46 + rng() * 24;
+    const wid = 24 + rng() * 14;
+    const shade = 0.8 + rng() * 0.14;
+    const rC = Math.round(212 * shade);
+    const gC = Math.round(224 * shade);
+    const bC = Math.round(196 * shade);
+    drawLeaf(x, y, a + (rng() - 0.5) * 0.8, len, wid, `rgb(${rC},${gC},${bC})`, 'rgba(242,250,232,0.22)');
+  }
+
+  // 2. Mid-ring overlapping painterly leaves
+  const midLeaves = 30;
+  for (let i = 0; i < midLeaves; i++) {
+    const a = (i / midLeaves) * Math.PI * 2 + (rng() - 0.5) * 0.25;
+    const r = size * (0.14 + rng() * 0.15);
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    const len = 40 + rng() * 22;
+    const wid = 20 + rng() * 11;
+    const shade = 0.88 + rng() * 0.12;
+    const rC = Math.min(255, Math.round(234 * shade));
+    const gC = Math.min(255, Math.round(244 * shade));
+    const bC = Math.min(255, Math.round(220 * shade));
+    drawLeaf(x, y, a + Math.PI * 0.5 + (rng() - 0.5) * 0.7, len, wid, `rgb(${rC},${gC},${bC})`, 'rgba(250,255,240,0.28)');
+  }
+
+  // 3. Outer silhouetted crown leaves radiating cleanly outward with natural dappled gaps
+  const outerLeaves = 24;
+  for (let i = 0; i < outerLeaves; i++) {
+    const a = (i / outerLeaves) * Math.PI * 2 + (rng() - 0.5) * 0.22;
+    const r = size * (0.24 + rng() * 0.11);
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    const len = 34 + rng() * 18;
+    const wid = 16 + rng() * 9;
+    const shade = 0.94 + rng() * 0.08;
+    const rC = Math.min(255, Math.round(246 * shade));
+    const gC = Math.min(255, Math.round(252 * shade));
+    const bC = Math.min(255, Math.round(234 * shade));
+    drawLeaf(x, y, a + Math.PI * 0.5 + (rng() - 0.5) * 0.45, len, wid, `rgb(${rC},${gC},${bC})`, 'rgba(255,255,246,0.34)');
+  }
+
+  const tex = createTextureFromCanvas(canvas, THREE.SRGBColorSpace, IS_MOBILE_DEVICE ? 1 : 2, 1, 1);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+/**
+ * Generates a soft, organically feathered ambient-occlusion ground contact shadow texture
+ * for trees, boulders, and fern clusters (works identically on desktop and shadowless mobile).
+ */
+export function createContactShadowTexture(): THREE.Texture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Primary soft radial ambient occlusion pool
+  const mainGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, size * 0.47);
+  mainGrad.addColorStop(0.0, 'rgba(18, 30, 12, 0.72)');
+  mainGrad.addColorStop(0.28, 'rgba(22, 35, 15, 0.52)');
+  mainGrad.addColorStop(0.58, 'rgba(26, 40, 18, 0.24)');
+  mainGrad.addColorStop(0.84, 'rgba(28, 42, 20, 0.06)');
+  mainGrad.addColorStop(1.0, 'rgba(28, 42, 20, 0.0)');
+  ctx.fillStyle = mainGrad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle organic canopy-dapple lobes so wide tree shadows feel natural rather than geometric circles
+  const rng = mulberry32(55109);
+  for (let i = 0; i < 8; i++) {
+    const ang = (i / 8) * Math.PI * 2 + (rng() - 0.5) * 0.3;
+    const dist = size * (0.12 + rng() * 0.12);
+    const lx = cx + Math.cos(ang) * dist;
+    const ly = cy + Math.sin(ang) * dist;
+    const lr = size * (0.16 + rng() * 0.08);
+    const lobeGrad = ctx.createRadialGradient(lx, ly, 0, lx, ly, lr);
+    lobeGrad.addColorStop(0, 'rgba(18, 30, 12, 0.14)');
+    lobeGrad.addColorStop(1, 'rgba(18, 30, 12, 0.0)');
+    ctx.fillStyle = lobeGrad;
+    ctx.beginPath();
+    ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = createTextureFromCanvas(canvas, THREE.SRGBColorSpace, 1, 1, 1);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+/**
+ * Natural meadow broadleaf oak/maple tree (curved trunk+boughs + lush clustered leaf cards
+ * shaded with smooth spherical canopy normals so crowns blend softly into the sky and meadow).
  */
 export function createBroadleafTreeGeometries(): TreeGeometrySet {
   const rng = mulberry32(314159);
   const trunkParts: THREE.BufferGeometry[] = [];
-  const foliageParts: THREE.BufferGeometry[] = [];
 
   // Main gently curving trunk
   trunkParts.push(
@@ -964,102 +1188,164 @@ export function createBroadleafTreeGeometries(): TreeGeometrySet {
     );
   }
 
-  // Layered organic foliage clusters perched around bough tips + upper crown dome
+  // Layered canopy cluster centers around bough tips + upper crown dome
   const clusterCenters: { pos: THREE.Vector3; rad: number }[] = [
-    { pos: new THREE.Vector3(0, 6.75, 0), rad: 2.25 },
-    { pos: new THREE.Vector3(0.4, 7.65, -0.3), rad: 1.75 },
-    { pos: new THREE.Vector3(-0.7, 7.25, 0.55), rad: 1.65 },
+    { pos: new THREE.Vector3(0, 6.75, 0), rad: 2.35 },
+    { pos: new THREE.Vector3(0.4, 7.75, -0.3), rad: 1.9 },
+    { pos: new THREE.Vector3(-0.75, 7.35, 0.55), rad: 1.8 },
+    { pos: new THREE.Vector3(0.0, 5.75, 0.0), rad: 1.95 }, // lush inner core
   ];
 
   for (let i = 0; i < boughTips.length; i++) {
     const tip = boughTips[i];
     clusterCenters.push({
       pos: tip.clone().add(new THREE.Vector3(0, 0.45, 0)),
-      rad: 1.72 + rng() * 0.38,
+      rad: 1.85 + rng() * 0.35,
     });
-    // Outer lower leaf clump on each bough for fuller natural silhouette
     clusterCenters.push({
-      pos: tip.clone().multiplyScalar(1.22).setY(tip.y - 0.15 + rng() * 0.55),
-      rad: 1.28 + rng() * 0.32,
+      pos: tip.clone().multiplyScalar(1.24).setY(tip.y - 0.1 + rng() * 0.55),
+      rad: 1.48 + rng() * 0.32,
     });
-    // Upper inner fill clump
     clusterCenters.push({
-      pos: tip.clone().multiplyScalar(0.62).setY(tip.y + 1.15 + rng() * 0.45),
-      rad: 1.38 + rng() * 0.3,
+      pos: tip.clone().multiplyScalar(0.64).setY(tip.y + 1.2 + rng() * 0.45),
+      rad: 1.55 + rng() * 0.3,
     });
   }
 
-  const deepShadowCol = new THREE.Color('#254a18');
-  const midLeafCol = new THREE.Color('#477c26');
-  const sunlitTipCol = new THREE.Color('#7cb339');
-  const warmHighlightCol = new THREE.Color('#97c448');
-  const sunDir = new THREE.Vector3(32, 22, 18).normalize();
-  const tmpCol = new THREE.Color();
+  // Build crossed, tilted painterly leaf cards with unified spherical canopy normals
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
 
-  const clumpDetail = IS_MOBILE_DEVICE ? 1 : 2;
+  const deepShadowCol = new THREE.Color('#2c581c');
+  const midLeafCol = new THREE.Color('#4f8a2a');
+  const sunlitTipCol = new THREE.Color('#86be40');
+  const warmHighlightCol = new THREE.Color('#a7d454');
+  const sunDir = new THREE.Vector3(32, 22, 18).normalize();
+  const crownCenter = new THREE.Vector3(0, 6.05, 0);
+  const tmpCol = new THREE.Color();
+  const qRot = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const cornerVec = new THREE.Vector3();
+  const normVec = new THREE.Vector3();
+
+  const cardsPerCluster = IS_MOBILE_DEVICE ? 3 : 5;
+  const quadCorners: [number, number][] = [
+    [-0.5, -0.5],
+    [0.5, -0.5],
+    [0.5, 0.5],
+    [-0.5, 0.5],
+  ];
+  const uvVariants: [number, number][][] = [
+    [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+    ],
+    [
+      [1, 0],
+      [1, 1],
+      [0, 1],
+      [0, 0],
+    ],
+    [
+      [1, 1],
+      [0, 1],
+      [0, 0],
+      [1, 0],
+    ],
+    [
+      [0, 1],
+      [0, 0],
+      [1, 0],
+      [1, 1],
+    ],
+  ];
+
+  let vertCursor = 0;
+
   for (let c = 0; c < clusterCenters.length; c++) {
     const { pos: center, rad } = clusterCenters[c];
-    const clump = new THREE.IcosahedronGeometry(rad, clumpDetail);
-    const nonIdx = prepareForMerge(clump);
-    const pAttr = nonIdx.attributes.position;
-    const cols = new Float32Array(pAttr.count * 3);
+    for (let k = 0; k < cardsPerCluster; k++) {
+      // Spread crossed cards cleanly at ~60°/72° yaw intervals plus varied organic pitch/roll
+      const yaw = (k / cardsPerCluster) * Math.PI + (rng() - 0.5) * 0.42 + c * 0.55;
+      const pitch = k === cardsPerCluster - 1 ? Math.PI * 0.38 + (rng() - 0.5) * 0.25 : (rng() - 0.5) * 0.65;
+      const roll = (rng() - 0.5) * 0.48;
+      euler.set(pitch, yaw, roll, 'YXZ');
+      qRot.setFromEuler(euler);
 
-    for (let v = 0; v < pAttr.count; v++) {
-      let vx = pAttr.getX(v);
-      let vy = pAttr.getY(v) * 0.78; // slightly flattened leafy boughs
-      let vz = pAttr.getZ(v);
+      const jitterR = k === 0 ? 0.12 : rad * 0.46;
+      const ox = center.x + (rng() - 0.5) * jitterR;
+      const oy = center.y + (rng() - 0.5) * jitterR * 0.68;
+      const oz = center.z + (rng() - 0.5) * jitterR;
 
-      // Irregular leafy ruffle displacement
-      const ruffle =
-        1 +
-        0.2 * Math.sin(vx * 2.1 + c * 1.9) * Math.cos(vz * 2.3 - c) +
-        0.14 * Math.cos(vy * 3.1 + vx * 1.5 + c);
-      vx *= ruffle;
-      vy *= ruffle;
-      vz *= ruffle;
+      const cardW = rad * (1.42 + rng() * 0.36);
+      const cardH = rad * (1.26 + rng() * 0.32);
+      const cardTintJitter = 0.92 + rng() * 0.16;
+      const uvSet = uvVariants[(c + k) % uvVariants.length];
 
-      const wx = vx + center.x;
-      const wy = vy + center.y;
-      const wz = vz + center.z;
-      pAttr.setXYZ(v, wx, wy, wz);
+      for (let q = 0; q < 4; q++) {
+        cornerVec.set(quadCorners[q][0] * cardW, quadCorners[q][1] * cardH, 0).applyQuaternion(qRot);
+        const wx = ox + cornerVec.x;
+        const wy = oy + cornerVec.y;
+        const wz = oz + cornerVec.z;
+        positions.push(wx, wy, wz);
+        uvs.push(uvSet[q][0], uvSet[q][1]);
 
-      // Crown-level ambient occlusion + sunlit upper foliage gradient
-      const crownHeight = THREE.MathUtils.clamp((wy - 4.0) / 5.2, 0, 1);
-      const radialOut = THREE.MathUtils.clamp(Math.hypot(wx, wz) / 4.2, 0, 1);
-      const sunBias = THREE.MathUtils.clamp(
-        (vx * sunDir.x + vy * sunDir.y + vz * sunDir.z) / Math.max(0.1, rad),
-        -1,
-        1
-      );
-      const lightFactor = THREE.MathUtils.clamp(
-        crownHeight * 0.58 + radialOut * 0.16 + (sunBias * 0.5 + 0.5) * 0.34,
-        0,
-        1
-      );
+        // Smooth outward spherical canopy normal (biased gently skyward for lush soft shading)
+        normVec
+          .set(wx - crownCenter.x, (wy - crownCenter.y) * 1.15 + 0.9, wz - crownCenter.z)
+          .normalize();
+        normals.push(normVec.x, normVec.y, normVec.z);
 
-      if (lightFactor < 0.42) {
-        tmpCol.lerpColors(deepShadowCol, midLeafCol, lightFactor / 0.42);
-      } else if (lightFactor < 0.8) {
-        tmpCol.lerpColors(midLeafCol, sunlitTipCol, (lightFactor - 0.42) / 0.38);
-      } else {
-        tmpCol.lerpColors(sunlitTipCol, warmHighlightCol, (lightFactor - 0.8) / 0.2);
+        const crownHeight = THREE.MathUtils.clamp((wy - 4.1) / 4.9, 0, 1);
+        const radialOut = THREE.MathUtils.clamp(Math.hypot(wx, wz) / 4.3, 0, 1);
+        const sunBias = normVec.dot(sunDir);
+        const lightFactor = THREE.MathUtils.clamp(
+          crownHeight * 0.56 + radialOut * 0.16 + (sunBias * 0.5 + 0.5) * 0.34,
+          0,
+          1
+        );
+
+        if (lightFactor < 0.4) {
+          tmpCol.lerpColors(deepShadowCol, midLeafCol, lightFactor / 0.4);
+        } else if (lightFactor < 0.78) {
+          tmpCol.lerpColors(midLeafCol, sunlitTipCol, (lightFactor - 0.4) / 0.38);
+        } else {
+          tmpCol.lerpColors(sunlitTipCol, warmHighlightCol, (lightFactor - 0.78) / 0.22);
+        }
+        colors.push(
+          Math.min(1, tmpCol.r * cardTintJitter),
+          Math.min(1, tmpCol.g * cardTintJitter),
+          Math.min(1, tmpCol.b * cardTintJitter)
+        );
       }
-      cols[v * 3] = tmpCol.r;
-      cols[v * 3 + 1] = tmpCol.g;
-      cols[v * 3 + 2] = tmpCol.b;
-    }
 
-    nonIdx.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    nonIdx.computeVertexNormals();
-    foliageParts.push(nonIdx);
+      indices.push(
+        vertCursor + 0,
+        vertCursor + 1,
+        vertCursor + 2,
+        vertCursor + 0,
+        vertCursor + 2,
+        vertCursor + 3
+      );
+      vertCursor += 4;
+    }
   }
 
   const trunk = mergeGeometries(trunkParts, false);
-  const foliage = mergeGeometries(foliageParts, false);
   trunkParts.forEach((p) => p.dispose());
-  foliageParts.forEach((p) => p.dispose());
   trunk.computeVertexNormals();
-  foliage.computeVertexNormals();
+
+  const foliage = new THREE.BufferGeometry();
+  foliage.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  foliage.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  foliage.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  foliage.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  foliage.setIndex(indices);
 
   return {
     trunk,
