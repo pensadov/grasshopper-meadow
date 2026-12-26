@@ -99,6 +99,7 @@ interface GrasshopperProps {
   playerMoveDirRef?: React.MutableRefObject<THREE.Vector3>;
   isFollowed?: boolean;
   onJumpSound?: (distanceToPlayer: number, isFlight: boolean) => void;
+  onLandSound?: (distanceToPlayer: number, isFlight: boolean, hopHeight: number) => void;
 }
 
 type BehaviorState = 'IDLE' | 'JUMPING' | 'TURNING';
@@ -119,7 +120,8 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
   playerPosRef,
   playerMoveDirRef,
   isFollowed = false,
-  onJumpSound
+  onJumpSound,
+  onLandSound
 }) => {
   const fallbackHardVariant = useMemo<'extra-hard' | 'ultra-hard'>(
     () => (Math.random() < 0.5 ? 'extra-hard' : 'ultra-hard'),
@@ -133,6 +135,8 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
   isFollowedRef.current = isFollowed;
   const onJumpSoundRef = useRef(onJumpSound);
   onJumpSoundRef.current = onJumpSound;
+  const onLandSoundRef = useRef(onLandSound);
+  onLandSoundRef.current = onLandSound;
 
   const groupRef = useRef<THREE.Group>(null);
   const rightLegRef = useRef<THREE.Group>(null);
@@ -486,6 +490,7 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
       }
 
       if (t >= 1) {
+        const landedWasFlight = isFlightActive.current;
         const landedPose = getGroundedPose(
           groupRef.current.position.x,
           groupRef.current.position.z,
@@ -502,6 +507,16 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
         groupRef.current.position.y = landedPose.y;
         groupRef.current.scale.set(scale, scale, scale);
         initialPos.current.copy(groupRef.current.position);
+
+        if (onLandSoundRef.current) {
+          const soundRefX = playerPosRef?.current.x ?? playerFocusRef?.current.x ?? 0;
+          const soundRefZ = playerPosRef?.current.z ?? playerFocusRef?.current.z ?? 0;
+          const distToPlayer = Math.hypot(
+            groupRef.current.position.x - soundRefX,
+            groupRef.current.position.z - soundRefZ
+          );
+          onLandSoundRef.current(distToPlayer, landedWasFlight, height);
+        }
       }
     } else if (behavior === 'TURNING') {
       // Smoothly rotate towards target rotation
