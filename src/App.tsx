@@ -29,7 +29,7 @@ import {
 import { mulberry32 } from './components/meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from './utils/device';
 import { TimeOfDay, TIME_OF_DAY_ORDER, TIME_OF_DAY_PRESETS } from './utils/atmosphere';
-import { MeadowAudioEngine } from './utils/meadowAudio';
+import { MeadowAudioEngine, FootstepSurface } from './utils/meadowAudio';
 import { 
   ZoomIn, ZoomOut, RotateCcw, Bug, Zap, ZapOff, Leaf, Eye,
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses, Flame, Trees, Box,
@@ -160,6 +160,7 @@ const FirstPersonRig = ({
   playerPosRef,
   playerMoveDirRef,
   onNavUpdate,
+  onFootstep,
 }: {
   zoomFov: number;
   setZoomFov: (v: number) => void;
@@ -176,6 +177,7 @@ const FirstPersonRig = ({
   playerPosRef: React.MutableRefObject<THREE.Vector3>;
   playerMoveDirRef: React.MutableRefObject<THREE.Vector3>;
   onNavUpdate: (nav: NavStatus) => void;
+  onFootstep?: (isSprint: boolean, surface: FootstepSurface) => void;
 }) => {
   const { camera, gl } = useThree();
   const posXRef = useRef(savedPoseRef.current.x);
@@ -187,6 +189,8 @@ const FirstPersonRig = ({
   const targetPitchRef = useRef(savedPoseRef.current.pitch);
   const walkPhaseRef = useRef(0);
   const walkBobRef = useRef(0);
+  const wasWalkingRef = useRef(false);
+  const lastStepCycleRef = useRef(0);
   const isDraggingRef = useRef(false);
   const lastPointerRef = useRef({ x: 0, y: 0, id: -1 });
   const lastUiSyncRef = useRef(0);
@@ -395,14 +399,30 @@ const FirstPersonRig = ({
     yawRef.current += yawStep * lookAlpha;
     pitchRef.current = THREE.MathUtils.lerp(pitchRef.current, targetPitchRef.current, lookAlpha);
 
-    // Subtle natural footsteps head-bob while walking on the meadow floor
+    // Subtle natural footsteps head-bob + soft footstep SFX synced to each stride trough
     if (isWalking) {
+      if (!wasWalkingRef.current) {
+        walkPhaseRef.current = Math.PI * 1.15;
+        lastStepCycleRef.current = Math.floor((walkPhaseRef.current + Math.PI * 0.5) / (Math.PI * 2));
+      }
       walkPhaseRef.current += dt * (movement.sprint ? 11.5 : 8.2);
+      const stepCycle = Math.floor((walkPhaseRef.current + Math.PI * 0.5) / (Math.PI * 2));
+      if (stepCycle > lastStepCycleRef.current) {
+        lastStepCycleRef.current = stepCycle;
+        if (onFootstep) {
+          const surface: FootstepSurface =
+            envMode === 'realistic' && getDistanceToFootpath(posXRef.current, posZRef.current) < 2.15
+              ? 'path'
+              : 'grass';
+          onFootstep(movement.sprint, surface);
+        }
+      }
       const desiredBob = Math.sin(walkPhaseRef.current) * 0.055;
       walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, desiredBob, 1 - Math.exp(-12 * dt));
     } else {
       walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, 0, 1 - Math.exp(-10 * dt));
     }
+    wasWalkingRef.current = isWalking;
 
     // Bind camera height tightly to the ground surface directly underfoot
     const desiredEyeY = getStandingHeight(posXRef.current, posZRef.current, envMode);
@@ -698,6 +718,17 @@ export default function App() {
 
   const handleJumpSound = useCallback((distanceToPlayer: number, isFlight: boolean) => {
     audioEngineRef.current?.playJumpSound(distanceToPlayer, isFlight);
+  }, []);
+
+  const handleLandSound = useCallback(
+    (distanceToPlayer: number, isFlight: boolean, hopHeight: number) => {
+      audioEngineRef.current?.playLandSound(distanceToPlayer, isFlight, hopHeight);
+    },
+    []
+  );
+
+  const handleFootstep = useCallback((isSprint: boolean, surface: FootstepSurface) => {
+    audioEngineRef.current?.playFootstepSound(isSprint, surface);
   }, []);
   
   // Shared camera zoom & landmark glide refs
@@ -1092,6 +1123,7 @@ export default function App() {
                 playerPosRef={playerPosRef}
                 playerMoveDirRef={playerMoveDirRef}
                 onNavUpdate={setNavStatus}
+                onFootstep={handleFootstep}
               />
               <TargetIndicator 
                 enabled={followMode} 
@@ -1164,6 +1196,7 @@ export default function App() {
                   playerMoveDirRef={playerMoveDirRef}
                   isFollowed={followMode && followedBugId === gh.id}
                   onJumpSound={handleJumpSound}
+                  onLandSound={handleLandSound}
                 />
               ))}
               {/* Standard shadows from directional light are used instead of ContactShadows for better stability */}
@@ -1326,7 +1359,7 @@ export default function App() {
                           ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                           : 'bg-white/60 text-slate-400 border-slate-200 hover:bg-slate-100'
                       }`}
-                      title="Toggle soft grass rustle when grasshoppers jump"
+                      title="Toggle grasshopper hop and landing sounds"
                     >
                       Hop SFX {jumpSfxEnabled ? 'On' : 'Off'}
                     </button>

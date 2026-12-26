@@ -1,21 +1,27 @@
 import { TimeOfDay } from './atmosphere';
 
+export type FootstepSurface = 'grass' | 'path';
+
 /**
  * Procedural Web Audio ambient meadow soundscape (zero external audio files).
- * Layers: gentle modulated breeze, soft distant birdsong, subtle summer insect hum,
- * and optional distance-attenuated grass rustle when a grasshopper hops or takes flight.
+ * Layers: gentle modulated breeze, soft distant birdsong, subtle intermittent
+ * cricket chirps, soft walking footsteps (grass vs. dirt path), and distance-
+ * attenuated grasshopper hop takeoff + grounded landing impacts.
  */
 export class MeadowAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private insectGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private enabled = false;
   private volume = 0.45;
   private jumpSfxEnabled = true;
   private timeOfDay: TimeOfDay = 'golden';
   private birdTimer: number | null = null;
+  private cricketTimer: number | null = null;
   private lastJumpTime = 0;
+  private lastLandTime = 0;
+  private lastStepTime = 0;
+  private stepFootIndex = 0;
 
   private initContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -34,7 +40,7 @@ export class MeadowAudioEngine {
     master.connect(ctx.destination);
     this.masterGain = master;
 
-    // 4-second soft pink-tinted noise buffer shared by breeze and jump rustles
+    // 4-second soft pink-tinted noise buffer shared by breeze, footsteps, and hop rustles
     const length = ctx.sampleRate * 4;
     const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
     for (let ch = 0; ch < 2; ch++) {
@@ -67,19 +73,19 @@ export class MeadowAudioEngine {
 
     const windLowpass = ctx.createBiquadFilter();
     windLowpass.type = 'lowpass';
-    windLowpass.frequency.value = 460;
-    windLowpass.Q.value = 0.6;
+    windLowpass.frequency.value = 420;
+    windLowpass.Q.value = 0.55;
 
     const windLfo = ctx.createOscillator();
     windLfo.type = 'sine';
-    windLfo.frequency.value = 0.095;
+    windLfo.frequency.value = 0.085;
     const windLfoDepth = ctx.createGain();
-    windLfoDepth.gain.value = 210;
+    windLfoDepth.gain.value = 180;
     windLfo.connect(windLfoDepth);
     windLfoDepth.connect(windLowpass.frequency);
 
     const windGain = ctx.createGain();
-    windGain.gain.value = 0.52;
+    windGain.gain.value = 0.44;
 
     windSource.connect(windLowpass);
     windLowpass.connect(windGain);
@@ -87,25 +93,25 @@ export class MeadowAudioEngine {
     windSource.start();
     windLfo.start();
 
-    // 2. Soft Grass Shimmer (high-mid filtered airy breeze layer)
+    // 2. Soft Grass Shimmer (gentle airy breeze through tall grass)
     const grassSource = ctx.createBufferSource();
     grassSource.buffer = buffer;
     grassSource.loop = true;
-    grassSource.playbackRate.value = 1.15;
+    grassSource.playbackRate.value = 1.12;
 
     const grassBand = ctx.createBiquadFilter();
     grassBand.type = 'bandpass';
-    grassBand.frequency.value = 1450;
-    grassBand.Q.value = 0.9;
+    grassBand.frequency.value = 1280;
+    grassBand.Q.value = 0.85;
 
     const grassLfo = ctx.createOscillator();
     grassLfo.type = 'sine';
-    grassLfo.frequency.value = 0.14;
+    grassLfo.frequency.value = 0.12;
     const grassLfoDepth = ctx.createGain();
-    grassLfoDepth.gain.value = 0.035;
+    grassLfoDepth.gain.value = 0.025;
 
     const grassGain = ctx.createGain();
-    grassGain.gain.value = 0.065;
+    grassGain.gain.value = 0.05;
     grassLfo.connect(grassLfoDepth);
     grassLfoDepth.connect(grassGain.gain);
 
@@ -115,47 +121,108 @@ export class MeadowAudioEngine {
     grassSource.start();
     grassLfo.start();
 
-    // 3. Subtle Distant Summer Insect Hum (gentle rhythmic meadow cricket shimmer)
-    const insectOsc1 = ctx.createOscillator();
-    insectOsc1.type = 'sine';
-    insectOsc1.frequency.value = 4150;
-    const insectOsc2 = ctx.createOscillator();
-    insectOsc2.type = 'sine';
-    insectOsc2.frequency.value = 4166;
-
-    const insectPulseLfo = ctx.createOscillator();
-    insectPulseLfo.type = 'sine';
-    insectPulseLfo.frequency.value = 2.6;
-    const insectPulseDepth = ctx.createGain();
-    insectPulseDepth.gain.value = 0.008;
-
-    const insectGain = ctx.createGain();
-    insectGain.gain.value = this.getTargetInsectLevel();
-    this.insectGain = insectGain;
-
-    insectPulseLfo.connect(insectPulseDepth);
-    insectPulseDepth.connect(insectGain.gain);
-    insectOsc1.connect(insectGain);
-    insectOsc2.connect(insectGain);
-    insectGain.connect(master);
-    insectOsc1.start();
-    insectOsc2.start();
-    insectPulseLfo.start();
-
     return ctx;
   }
 
-  private getTargetInsectLevel(): number {
-    switch (this.timeOfDay) {
-      case 'dusk':
-        return 0.032;
-      case 'golden':
-        return 0.022;
-      case 'afternoon':
-        return 0.012;
-      case 'morning':
-      default:
-        return 0.007;
+  private scheduleNextCricket() {
+    if (this.cricketTimer !== null) {
+      window.clearTimeout(this.cricketTimer);
+      this.cricketTimer = null;
+    }
+    if (!this.enabled) return;
+
+    // Relaxing breathing pauses between distant cricket phrases (more active at dusk/golden hour)
+    const minDelay =
+      this.timeOfDay === 'dusk'
+        ? 1800
+        : this.timeOfDay === 'golden'
+        ? 2900
+        : this.timeOfDay === 'afternoon'
+        ? 4800
+        : 6800;
+    const spread =
+      this.timeOfDay === 'dusk'
+        ? 2600
+        : this.timeOfDay === 'golden'
+        ? 3600
+        : 4800;
+    const delay = minDelay + Math.random() * spread;
+
+    this.cricketTimer = window.setTimeout(() => {
+      this.playGentleCricketChirp();
+      this.scheduleNextCricket();
+    }, delay);
+  }
+
+  /**
+   * Synthesizes a soft, warm, distant cricket phrase (2-3 gentle rhythmic chirps
+   * with low-passed mellow pitch and natural pauses so it never sounds shrill or constant).
+   */
+  private playGentleCricketChirp() {
+    if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime + 0.02;
+
+    const todGain =
+      this.timeOfDay === 'dusk'
+        ? 1.0
+        : this.timeOfDay === 'golden'
+        ? 0.78
+        : this.timeOfDay === 'afternoon'
+        ? 0.52
+        : 0.4;
+
+    // Warm mellow carrier well below shrill 4kHz ear-canal resonance
+    const baseFreq = 2500 + Math.random() * 580;
+    const chirpCount = 2 + (Math.random() < 0.5 ? 1 : 0);
+    const chirpStride = 0.42 + Math.random() * 0.14;
+    const distanceScale = 0.55 + Math.random() * 0.45;
+    const peakGain = 0.014 * todGain * distanceScale;
+
+    // Warm lowpass softens overtones so chirps feel distant and soothing
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 3050;
+    lp.Q.value = 0.65;
+
+    const panner = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    if (panner) {
+      panner.pan.value = (Math.random() - 0.5) * 1.45;
+      lp.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      lp.connect(this.masterGain);
+    }
+
+    for (let c = 0; c < chirpCount; c++) {
+      const chirpStart = now + c * chirpStride;
+      const pulseCount = 3;
+      const pulseStride = 0.044;
+      const pulseDur = 0.031;
+
+      // Slight gentle phrase envelope (soft start, mellow fade on last chirp)
+      const phraseWeight = c === chirpCount - 1 ? 0.8 : 1.0;
+
+      for (let p = 0; p < pulseCount; p++) {
+        const t0 = chirpStart + p * pulseStride;
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        const f = baseFreq * (1 + (p - 1) * 0.008);
+        osc.frequency.setValueAtTime(f, t0);
+        osc.frequency.exponentialRampToValueAtTime(f * 0.985, t0 + pulseDur);
+
+        const env = ctx.createGain();
+        const amp = peakGain * phraseWeight * (p === 1 ? 1.0 : 0.82);
+        env.gain.setValueAtTime(0.0001, t0);
+        env.gain.linearRampToValueAtTime(amp, t0 + pulseDur * 0.35);
+        env.gain.exponentialRampToValueAtTime(0.0001, t0 + pulseDur);
+
+        osc.connect(env);
+        env.connect(lp);
+        osc.start(t0);
+        osc.stop(t0 + pulseDur + 0.015);
+      }
     }
   }
 
@@ -168,13 +235,13 @@ export class MeadowAudioEngine {
 
     const baseDelay =
       this.timeOfDay === 'morning'
-        ? 3800
+        ? 4400
         : this.timeOfDay === 'afternoon'
-        ? 5200
+        ? 6000
         : this.timeOfDay === 'golden'
-        ? 6500
-        : 12000;
-    const delay = baseDelay + Math.random() * 5500;
+        ? 7600
+        : 13500;
+    const delay = baseDelay + Math.random() * 6200;
 
     this.birdTimer = window.setTimeout(() => {
       this.playDistantBirdCall();
@@ -185,12 +252,12 @@ export class MeadowAudioEngine {
   private playDistantBirdCall() {
     if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     // Fewer birds at dusk
-    if (this.timeOfDay === 'dusk' && Math.random() < 0.55) return;
+    if (this.timeOfDay === 'dusk' && Math.random() < 0.6) return;
 
     const ctx = this.ctx;
     const now = ctx.currentTime + 0.02;
-    const notes = 2 + (Math.random() < 0.55 ? 1 : 0);
-    const baseFreq = 2100 + Math.random() * 1150;
+    const notes = 2 + (Math.random() < 0.5 ? 1 : 0);
+    const baseFreq = 1850 + Math.random() * 900;
     const pan = (Math.random() - 0.5) * 1.4;
 
     const panner = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
@@ -201,20 +268,20 @@ export class MeadowAudioEngine {
     const dest = panner ?? this.masterGain;
 
     for (let n = 0; n < notes; n++) {
-      const start = now + n * (0.14 + Math.random() * 0.08);
-      const dur = 0.09 + Math.random() * 0.07;
+      const start = now + n * (0.15 + Math.random() * 0.08);
+      const dur = 0.095 + Math.random() * 0.07;
 
       const osc = ctx.createOscillator();
       osc.type = 'sine';
-      const f0 = baseFreq * (n === 1 ? 1.16 : n === 2 ? 0.94 : 1.0);
-      const f1 = f0 * (0.86 + Math.random() * 0.34);
+      const f0 = baseFreq * (n === 1 ? 1.14 : n === 2 ? 0.94 : 1.0);
+      const f1 = f0 * (0.88 + Math.random() * 0.28);
       osc.frequency.setValueAtTime(f0, start);
       osc.frequency.exponentialRampToValueAtTime(f1, start + dur);
 
       const env = ctx.createGain();
-      const peak = 0.032 + Math.random() * 0.025;
+      const peak = 0.024 + Math.random() * 0.018;
       env.gain.setValueAtTime(0.0001, start);
-      env.gain.linearRampToValueAtTime(peak, start + dur * 0.25);
+      env.gain.linearRampToValueAtTime(peak, start + dur * 0.28);
       env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
 
       osc.connect(env);
@@ -237,10 +304,15 @@ export class MeadowAudioEngine {
       this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
       this.masterGain.gain.linearRampToValueAtTime(this.volume, now + 0.45);
       this.scheduleNextBird();
+      this.scheduleNextCricket();
     } else {
       if (this.birdTimer !== null) {
         window.clearTimeout(this.birdTimer);
         this.birdTimer = null;
+      }
+      if (this.cricketTimer !== null) {
+        window.clearTimeout(this.cricketTimer);
+        this.cricketTimer = null;
       }
       if (this.ctx && this.masterGain) {
         const now = this.ctx.currentTime;
@@ -266,40 +338,117 @@ export class MeadowAudioEngine {
 
   public setTimeOfDay(timeOfDay: TimeOfDay) {
     this.timeOfDay = timeOfDay;
-    if (this.ctx && this.insectGain) {
-      this.insectGain.gain.setTargetAtTime(this.getTargetInsectLevel(), this.ctx.currentTime, 0.5);
+    if (this.enabled) {
+      this.scheduleNextCricket();
     }
   }
 
+  /**
+   * Soft grounded footstep sound while walking across meadow grass or the dirt footpath.
+   */
+  public playFootstepSound(isSprint: boolean, surface: FootstepSurface = 'grass') {
+    if (!this.enabled || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.ctx.state !== 'running') return;
+
+    const nowMs = performance.now();
+    if (nowMs - this.lastStepTime < 230) return;
+    this.lastStepTime = nowMs;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const isRightFoot = this.stepFootIndex++ % 2 === 1;
+    const jitter = 0.9 + Math.random() * 0.2;
+    const energy = isSprint ? 1.32 : 1.0;
+
+    const panner = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    if (panner) {
+      panner.pan.value = isRightFoot ? 0.14 : -0.14;
+      panner.connect(this.masterGain);
+    }
+    const dest = panner ?? this.masterGain;
+
+    // 1. Soft muffled earth heel thump
+    const thumpOsc = ctx.createOscillator();
+    thumpOsc.type = 'sine';
+    const fStart = (surface === 'path' ? 128 : 96) * jitter;
+    const fEnd = surface === 'path' ? 56 : 44;
+    const thumpDur = surface === 'path' ? 0.068 : 0.082;
+    thumpOsc.frequency.setValueAtTime(fStart, now);
+    thumpOsc.frequency.exponentialRampToValueAtTime(fEnd, now + thumpDur);
+
+    const thumpEnv = ctx.createGain();
+    const thumpPeak = (surface === 'path' ? 0.09 : 0.072) * energy;
+    thumpEnv.gain.setValueAtTime(0.0001, now);
+    thumpEnv.gain.linearRampToValueAtTime(thumpPeak, now + 0.01);
+    thumpEnv.gain.exponentialRampToValueAtTime(0.0001, now + thumpDur);
+
+    thumpOsc.connect(thumpEnv);
+    thumpEnv.connect(dest);
+    thumpOsc.start(now);
+    thumpOsc.stop(now + thumpDur + 0.015);
+
+    // 2. Soft grass brush or packed-dirt scuff
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = this.noiseBuffer;
+    const offset = Math.random() * 2.6;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    if (surface === 'path') {
+      bp.frequency.setValueAtTime(1900 * jitter, now);
+      bp.frequency.exponentialRampToValueAtTime(1050 * jitter, now + 0.085);
+      bp.Q.value = 1.05;
+    } else {
+      bp.frequency.setValueAtTime(1180 * jitter, now);
+      bp.frequency.exponentialRampToValueAtTime(680 * jitter, now + 0.13);
+      bp.Q.value = 0.85;
+    }
+
+    const noiseDur = surface === 'path' ? 0.09 : 0.145;
+    const noiseEnv = ctx.createGain();
+    const noisePeak = (surface === 'path' ? 0.16 : 0.21) * energy;
+    noiseEnv.gain.setValueAtTime(0.0001, now);
+    noiseEnv.gain.linearRampToValueAtTime(noisePeak, now + (surface === 'path' ? 0.01 : 0.022));
+    noiseEnv.gain.exponentialRampToValueAtTime(0.0001, now + noiseDur);
+
+    noiseSrc.connect(bp);
+    bp.connect(noiseEnv);
+    noiseEnv.connect(dest);
+    noiseSrc.start(now, offset, noiseDur + 0.025);
+  }
+
+  /**
+   * Subtle springy takeoff rustle / wing flutter when a grasshopper launches.
+   */
   public playJumpSound(distanceToPlayer: number, isFlight: boolean) {
     if (!this.enabled || !this.jumpSfxEnabled || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     if (this.ctx.state !== 'running') return;
     if (distanceToPlayer > 42) return;
 
     const nowMs = performance.now();
-    if (nowMs - this.lastJumpTime < 420) return;
+    if (nowMs - this.lastJumpTime < 340) return;
     this.lastJumpTime = nowMs;
 
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const proximity = Math.max(0.08, 1 - distanceToPlayer / 42);
-    const amp = proximity * proximity * (isFlight ? 0.26 : 0.18);
+    const proximity = Math.max(0.1, 1 - distanceToPlayer / 42);
+    const amp = Math.pow(proximity, 1.55) * (isFlight ? 0.24 : 0.16);
 
-    // Delicate grass rustle burst
+    // Delicate takeoff grass flick / wing flutter
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const offset = Math.random() * 2.5;
 
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(isFlight ? 2600 : 2100, now);
-    bp.frequency.exponentialRampToValueAtTime(isFlight ? 1400 : 1200, now + (isFlight ? 0.28 : 0.11));
-    bp.Q.value = 1.6;
+    bp.frequency.setValueAtTime(isFlight ? 2500 : 2100, now);
+    bp.frequency.exponentialRampToValueAtTime(isFlight ? 1350 : 1250, now + (isFlight ? 0.26 : 0.1));
+    bp.Q.value = 1.5;
 
     const env = ctx.createGain();
-    const dur = isFlight ? 0.3 : 0.11;
+    const dur = isFlight ? 0.28 : 0.1;
     env.gain.setValueAtTime(0.0001, now);
-    env.gain.linearRampToValueAtTime(amp, now + 0.015);
+    env.gain.linearRampToValueAtTime(amp, now + 0.012);
     env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
     src.connect(bp);
@@ -308,17 +457,116 @@ export class MeadowAudioEngine {
     src.start(now, offset, dur + 0.03);
   }
 
+  /**
+   * Distinct, tactile ground touchdown sound when a grasshopper lands after hopping or flying:
+   * combines a soft physical body-thup with a crisp grass-slap and quick blade settle.
+   */
+  public playLandSound(distanceToPlayer: number, isFlight: boolean, hopHeight = 1.6) {
+    if (!this.enabled || !this.jumpSfxEnabled || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.ctx.state !== 'running') return;
+    if (distanceToPlayer > 46) return;
+
+    const nowMs = performance.now();
+    if (nowMs - this.lastLandTime < 140) return;
+    this.lastLandTime = nowMs;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const proximity = Math.max(0.12, 1 - distanceToPlayer / 46);
+    const falloff = Math.pow(proximity, 1.35);
+    const impactWeight = Math.min(1.35, 0.85 + hopHeight * 0.18 + (isFlight ? 0.22 : 0));
+    const jitter = 0.92 + Math.random() * 0.16;
+
+    const panner = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    if (panner) {
+      panner.pan.value = (Math.random() - 0.5) * 0.35;
+      panner.connect(this.masterGain);
+    }
+    const dest = panner ?? this.masterGain;
+
+    // 1. Tactile ground touchdown "thup" (downward-pitching warm body impact)
+    const thudOsc = ctx.createOscillator();
+    thudOsc.type = 'triangle';
+    const thudDur = isFlight ? 0.095 : 0.078;
+    thudOsc.frequency.setValueAtTime(225 * jitter, now);
+    thudOsc.frequency.exponentialRampToValueAtTime(68 * jitter, now + thudDur);
+
+    const thudLp = ctx.createBiquadFilter();
+    thudLp.type = 'lowpass';
+    thudLp.frequency.value = 460;
+
+    const thudEnv = ctx.createGain();
+    const thudPeak = 0.22 * falloff * impactWeight;
+    thudEnv.gain.setValueAtTime(0.0001, now);
+    thudEnv.gain.linearRampToValueAtTime(thudPeak, now + 0.006);
+    thudEnv.gain.exponentialRampToValueAtTime(0.0001, now + thudDur);
+
+    thudOsc.connect(thudLp);
+    thudLp.connect(thudEnv);
+    thudEnv.connect(dest);
+    thudOsc.start(now);
+    thudOsc.stop(now + thudDur + 0.02);
+
+    // 2. Crisp grass-slap & leaf rustle right on touchdown
+    const slapSrc = ctx.createBufferSource();
+    slapSrc.buffer = this.noiseBuffer;
+    const offset1 = Math.random() * 2.4;
+
+    const slapBp = ctx.createBiquadFilter();
+    slapBp.type = 'bandpass';
+    slapBp.frequency.setValueAtTime(1850 * jitter, now);
+    slapBp.frequency.exponentialRampToValueAtTime(720 * jitter, now + 0.14);
+    slapBp.Q.value = 1.05;
+
+    const slapDur = isFlight ? 0.18 : 0.14;
+    const slapEnv = ctx.createGain();
+    const slapPeak = 0.42 * falloff * impactWeight;
+    slapEnv.gain.setValueAtTime(0.0001, now);
+    slapEnv.gain.linearRampToValueAtTime(slapPeak, now + 0.008);
+    slapEnv.gain.exponentialRampToValueAtTime(0.0001, now + slapDur);
+
+    slapSrc.connect(slapBp);
+    slapBp.connect(slapEnv);
+    slapEnv.connect(dest);
+    slapSrc.start(now, offset1, slapDur + 0.03);
+
+    // 3. Subtle brief secondary grass-blade settle flutter
+    const settleStart = now + 0.042;
+    const settleSrc = ctx.createBufferSource();
+    settleSrc.buffer = this.noiseBuffer;
+    const offset2 = (offset1 + 1.1) % 2.8;
+
+    const settleBp = ctx.createBiquadFilter();
+    settleBp.type = 'bandpass';
+    settleBp.frequency.value = 2350 * jitter;
+    settleBp.Q.value = 1.3;
+
+    const settleEnv = ctx.createGain();
+    const settleDur = 0.075;
+    settleEnv.gain.setValueAtTime(0.0001, settleStart);
+    settleEnv.gain.linearRampToValueAtTime(0.14 * falloff * impactWeight, settleStart + 0.01);
+    settleEnv.gain.exponentialRampToValueAtTime(0.0001, settleStart + settleDur);
+
+    settleSrc.connect(settleBp);
+    settleBp.connect(settleEnv);
+    settleEnv.connect(dest);
+    settleSrc.start(settleStart, offset2, settleDur + 0.02);
+  }
+
   public dispose() {
     if (this.birdTimer !== null) {
       window.clearTimeout(this.birdTimer);
       this.birdTimer = null;
+    }
+    if (this.cricketTimer !== null) {
+      window.clearTimeout(this.cricketTimer);
+      this.cricketTimer = null;
     }
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;
     }
     this.masterGain = null;
-    this.insectGain = null;
     this.noiseBuffer = null;
   }
 }
