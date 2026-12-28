@@ -10,6 +10,10 @@ import {
   getPondNormalizedDist,
   isInsidePond,
   getDistanceToFootpath,
+  getAlpineLakeShoreX,
+  isInsideAlpineLake,
+  isOnWoodStructure,
+  ALPINE_LAKE_WATER_Y,
 } from './terrainUtils';
 import { IS_MOBILE_DEVICE } from '../utils/device';
 import { TimeOfDay, TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
@@ -229,6 +233,10 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       const warmPatchCol = new THREE.Color('#e6e2b4');
       const shoreSandCol = new THREE.Color('#c2b287');
       const pondBedCol = new THREE.Color('#74775a');
+      const alpineBluffCol = new THREE.Color('#96aa82');
+      const alpineGravelCol = new THREE.Color('#a6aba3');
+      const alpineWetStoneCol = new THREE.Color('#64726e');
+      const alpineLakeBedCol = new THREE.Color('#394b4d');
       const tmpCol = new THREE.Color();
 
       for (let i = 0; i < tPos.count; i++) {
@@ -260,6 +268,27 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           if (pondNorm < 1.0) {
             const bedBlend = 1 - THREE.MathUtils.smoothstep(pondNorm, 0.2, 0.98);
             tmpCol.lerp(pondBedCol, bedBlend * 0.8);
+          }
+        }
+
+        // Cool mossy alpine bluff, pale river-stone pebble beach, and dark lakebed at the Alpine Lake
+        if (x < -252) {
+          const shoreX = getAlpineLakeShoreX(z);
+          const distFromWater = x - shoreX;
+          const bluffTint = THREE.MathUtils.smoothstep(-x, 255, 294) * (1 - THREE.MathUtils.smoothstep(Math.abs(z + 40), 135, 195));
+          tmpCol.lerp(alpineBluffCol, bluffTint * 0.55);
+
+          if (distFromWater < 22) {
+            const beachBlend = 1 - THREE.MathUtils.smoothstep(distFromWater, 8, 22);
+            tmpCol.lerp(alpineGravelCol, beachBlend * 0.88);
+            if (distFromWater < 4.5) {
+              const wetBlend = 1 - THREE.MathUtils.smoothstep(distFromWater, -2.5, 4.5);
+              tmpCol.lerp(alpineWetStoneCol, wetBlend * 0.82);
+            }
+            if (y < ALPINE_LAKE_WATER_Y - 0.4) {
+              const deepBlend = THREE.MathUtils.smoothstep(ALPINE_LAKE_WATER_Y - y, 0.4, 5.5);
+              tmpCol.lerp(alpineLakeBedCol, deepBlend * 0.92);
+            }
           }
         }
 
@@ -572,7 +601,12 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       slopeBlend: number,
       yOffset: number
     ) => {
-      if (isInsidePond(x, z, 0.35) || getDistanceToFootpath(x, z) < 2.1) {
+      if (
+        isInsidePond(x, z, 0.35) ||
+        getDistanceToFootpath(x, z) < 2.1 ||
+        isInsideAlpineLake(x, z, 11.5) ||
+        isOnWoodStructure(x, z, 2.0)
+      ) {
         scratch.pos.set(x, -50, z);
         scratch.quat.identity();
         scratch.scl.set(0, 0, 0);
@@ -1103,7 +1137,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         {!paused && (
           <>
             <MeadowSky paused={paused} timeOfDay={timeOfDay} />
-            <fog ref={fogRef} attach="fog" args={[TIME_OF_DAY_PRESETS.golden.fogColor, 145, 420]} />
+            <fog ref={fogRef} attach="fog" args={[TIME_OF_DAY_PRESETS.golden.fogColor, 240, 1200]} />
           </>
         )}
 
@@ -1309,7 +1343,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
               shadow-camera-top={70}
               shadow-camera-bottom={-70}
               shadow-camera-near={0.5}
-              shadow-camera-far={145}
+              shadow-camera-far={165}
             />
           </>
         )}

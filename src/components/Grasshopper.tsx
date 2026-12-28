@@ -11,6 +11,11 @@ import {
   isInsidePond,
   POND_CENTER,
   getPondRadiusAtAngle,
+  isInsideAlpineLake,
+  getAlpineLakeShoreX,
+  isOnWoodStructure,
+  STAIR_Z,
+  STAIR_MID_HALF_WIDTH,
 } from './terrainUtils';
 
 const ROAM_WORLD_LIMIT = WORLD_WALK_BOUND - 5;
@@ -65,14 +70,26 @@ function getGroundedPose(
 }
 
 function nudgeOutOfPond(x: number, z: number): [number, number] {
-  if (!isInsidePond(x, z, 1.6)) return [x, z];
-  const dx = x - POND_CENTER.x;
-  const dz = z - POND_CENTER.z;
-  const theta = Math.hypot(dx, dz) > 0.01 ? Math.atan2(dz, dx) : Math.random() * Math.PI * 2;
-  const safeR = getPondRadiusAtAngle(theta) + 2.4;
+  let nx = x;
+  let nz = z;
+  if (isInsidePond(nx, nz, 1.6)) {
+    const dx = nx - POND_CENTER.x;
+    const dz = nz - POND_CENTER.z;
+    const theta = Math.hypot(dx, dz) > 0.01 ? Math.atan2(dz, dx) : Math.random() * Math.PI * 2;
+    const safeR = getPondRadiusAtAngle(theta) + 2.4;
+    nx = THREE.MathUtils.clamp(POND_CENTER.x + Math.cos(theta) * safeR, -304, ROAM_WORLD_LIMIT);
+    nz = THREE.MathUtils.clamp(POND_CENTER.z + Math.sin(theta) * safeR, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT);
+  }
+  if (isInsideAlpineLake(nx, nz, 3.2)) {
+    nx = getAlpineLakeShoreX(nz) + 4.5 + Math.random() * 5.0;
+  }
+  if (isOnWoodStructure(nx, nz, 1.5)) {
+    const pushSign = nz >= STAIR_Z ? 1 : -1;
+    nz = STAIR_Z + pushSign * (STAIR_MID_HALF_WIDTH + 3.2);
+  }
   return [
-    THREE.MathUtils.clamp(POND_CENTER.x + Math.cos(theta) * safeR, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT),
-    THREE.MathUtils.clamp(POND_CENTER.z + Math.sin(theta) * safeR, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT),
+    THREE.MathUtils.clamp(nx, -304, ROAM_WORLD_LIMIT),
+    THREE.MathUtils.clamp(nz, -ROAM_WORLD_LIMIT, ROAM_WORLD_LIMIT),
   ];
 }
 
@@ -275,8 +292,12 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
         distance = Math.hypot(candX - initialPos.current.x, candZ - initialPos.current.z);
       }
 
-      // Keep landing spots on dry shoreline instead of the middle of the Valley Pond
-      if (isInsidePond(candX, candZ, 1.6)) {
+      // Keep landing spots on dry meadow/shoreline instead of Valley Pond, Alpine Lake, or wooden stairs
+      if (
+        isInsidePond(candX, candZ, 1.6) ||
+        isInsideAlpineLake(candX, candZ, 3.2) ||
+        isOnWoodStructure(candX, candZ, 1.5)
+      ) {
         [candX, candZ] = nudgeOutOfPond(candX, candZ);
         forwardAngle = Math.atan2(candX - initialPos.current.x, candZ - initialPos.current.z);
         distance = Math.hypot(candX - initialPos.current.x, candZ - initialPos.current.z);

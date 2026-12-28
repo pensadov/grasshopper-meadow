@@ -94,9 +94,8 @@ function createFootpathGeometry(): THREE.BufferGeometry {
     const perpX = -tan.z;
     const perpZ = tan.x;
 
-    // Taper gently just beyond the playable map borders (±WORLD_WALK_BOUND)
-    const endFade =
-      THREE.MathUtils.smoothstep(u, 0.0, 0.01) * (1 - THREE.MathUtils.smoothstep(u, 0.99, 1.0));
+    // Taper gently at the far east border while keeping the west stairhead arrival solid
+    const endFade = THREE.MathUtils.smoothstep(u, 0.0, 0.01);
     const halfWidth = 1.55 + Math.sin(u * 26.0) * 0.22 + Math.cos(u * 11.0) * 0.14;
 
     for (let j = 0; j < colsPerRow; j++) {
