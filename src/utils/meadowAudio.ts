@@ -11,6 +11,8 @@ export type FootstepSurface = 'grass' | 'path' | 'wood';
 export class MeadowAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private waterfallGain: GainNode | null = null;
+  private waterfallProximity = 0;
   private noiseBuffer: AudioBuffer | null = null;
   private enabled = false;
   private volume = 0.45;
@@ -40,7 +42,7 @@ export class MeadowAudioEngine {
     master.connect(ctx.destination);
     this.masterGain = master;
 
-    // 4-second soft pink-tinted noise buffer shared by breeze, footsteps, and hop rustles
+    // 4-second soft pink-tinted noise buffer shared by breeze, waterfall, footsteps, and hop rustles
     const length = ctx.sampleRate * 4;
     const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
     for (let ch = 0; ch < 2; ch++) {
@@ -121,7 +123,74 @@ export class MeadowAudioEngine {
     grassSource.start();
     grassLfo.start();
 
+    // 3. Proximity-Modulated Hidden Waterfall & Splash Pool Ambience
+    const wfGain = ctx.createGain();
+    wfGain.gain.value = this.waterfallProximity * 0.92;
+    wfGain.connect(master);
+    this.waterfallGain = wfGain;
+
+    const wfRumbleSrc = ctx.createBufferSource();
+    wfRumbleSrc.buffer = buffer;
+    wfRumbleSrc.loop = true;
+    wfRumbleSrc.playbackRate.value = 0.78;
+    const wfRumbleLp = ctx.createBiquadFilter();
+    wfRumbleLp.type = 'lowpass';
+    wfRumbleLp.frequency.value = 280;
+    wfRumbleLp.Q.value = 0.5;
+    const wfRumbleMix = ctx.createGain();
+    wfRumbleMix.gain.value = 0.52;
+    wfRumbleSrc.connect(wfRumbleLp);
+    wfRumbleLp.connect(wfRumbleMix);
+    wfRumbleMix.connect(wfGain);
+    wfRumbleSrc.start();
+
+    const wfWashSrc = ctx.createBufferSource();
+    wfWashSrc.buffer = buffer;
+    wfWashSrc.loop = true;
+    wfWashSrc.playbackRate.value = 1.18;
+    const wfWashBp = ctx.createBiquadFilter();
+    wfWashBp.type = 'bandpass';
+    wfWashBp.frequency.value = 920;
+    wfWashBp.Q.value = 0.55;
+    const wfLfo = ctx.createOscillator();
+    wfLfo.type = 'sine';
+    wfLfo.frequency.value = 0.22;
+    const wfLfoDepth = ctx.createGain();
+    wfLfoDepth.gain.value = 160;
+    wfLfo.connect(wfLfoDepth);
+    wfLfoDepth.connect(wfWashBp.frequency);
+    const wfWashMix = ctx.createGain();
+    wfWashMix.gain.value = 0.42;
+    wfWashSrc.connect(wfWashBp);
+    wfWashBp.connect(wfWashMix);
+    wfWashMix.connect(wfGain);
+    wfWashSrc.start();
+    wfLfo.start();
+
+    const wfSpraySrc = ctx.createBufferSource();
+    wfSpraySrc.buffer = buffer;
+    wfSpraySrc.loop = true;
+    wfSpraySrc.playbackRate.value = 1.48;
+    const wfSprayHp = ctx.createBiquadFilter();
+    wfSprayHp.type = 'bandpass';
+    wfSprayHp.frequency.value = 2750;
+    wfSprayHp.Q.value = 0.7;
+    const wfSprayMix = ctx.createGain();
+    wfSprayMix.gain.value = 0.14;
+    wfSpraySrc.connect(wfSprayHp);
+    wfSprayHp.connect(wfSprayMix);
+    wfSprayMix.connect(wfGain);
+    wfSpraySrc.start();
+
     return ctx;
+  }
+
+  public setWaterfallProximity(proximity: number) {
+    const clamped = Math.max(0, Math.min(1, proximity));
+    this.waterfallProximity = clamped;
+    if (this.ctx && this.waterfallGain) {
+      this.waterfallGain.gain.setTargetAtTime(clamped * 0.92, this.ctx.currentTime, 0.28);
+    }
   }
 
   private scheduleNextCricket() {
@@ -589,6 +658,7 @@ export class MeadowAudioEngine {
       this.ctx = null;
     }
     this.masterGain = null;
+    this.waterfallGain = null;
     this.noiseBuffer = null;
   }
 }

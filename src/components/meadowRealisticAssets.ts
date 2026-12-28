@@ -6,6 +6,7 @@ import {
   getDistanceToFootpath,
   isInsideAlpineLake,
   isOnWoodStructure,
+  isInsideDarkForest,
 } from './terrainUtils';
 
 export function mulberry32(seed: number): () => number {
@@ -793,7 +794,7 @@ export function applyMeadowWind(
  * of the terrain map and layering subtle aperiodic world-space meadow color drifts.
  */
 export function applyAntiTileTerrain(material: THREE.MeshStandardMaterial): void {
-  material.customProgramCacheKey = () => 'meadow-terrain-antitile-v2';
+  material.customProgramCacheKey = () => 'meadow-terrain-antitile-v3';
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -861,6 +862,29 @@ export function applyAntiTileTerrain(material: THREE.MeshStandardMaterial): void
             float wetZone = 1.0 - smoothstep(0.5, 4.5, distFromShore);
             vec3 beachCol = mix(dryPebble, wetStone, wetZone);
             sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, beachCol, beachMask * 0.95);
+          }
+
+          // Transition east meadow smoothly into dark shadowy woodland humus, moss, and wet grotto stone
+          float eastMask = smoothstep(238.0, 260.0, vTerrainWorldPos.x)
+            * (1.0 - smoothstep(66.0, 108.0, abs(vTerrainWorldPos.z + 54.0)));
+          if (eastMask > 0.001) {
+            vec2 fp = vTerrainWorldPos.xz;
+            float mossGrain = clamp(
+              0.5 + 0.3 * sin(fp.x * 1.35 + cos(fp.y * 1.1) * 1.4) * cos(fp.y * 1.45 - sin(fp.x * 0.95)),
+              0.0,
+              1.0
+            );
+            vec3 darkHumus = mix(vec3(0.13, 0.14, 0.10), vec3(0.22, 0.25, 0.15), mossGrain);
+            // Lighter wet riverbed stone & pale jade sand inside the sunlit Waterfall Grotto pool
+            vec2 poolRel = (fp - vec2(340.0, -54.0)) / vec2(18.5, 22.5);
+            float poolR = length(poolRel);
+            float grottoShore = 1.0 - smoothstep(0.95, 1.45, poolR);
+            float poolBed = (1.0 - smoothstep(0.60, 1.02, poolR)) * (1.0 - smoothstep(2.95, 3.25, vTerrainWorldPos.y));
+            vec3 wetBasalt = mix(vec3(0.13, 0.16, 0.13), vec3(0.24, 0.28, 0.22), mossGrain);
+            vec3 palePoolSand = mix(vec3(0.32, 0.46, 0.40), vec3(0.44, 0.58, 0.50), mossGrain);
+            vec3 forestFloor = mix(darkHumus, wetBasalt, grottoShore * 0.84);
+            forestFloor = mix(forestFloor, palePoolSand, poolBed * 0.85);
+            sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, forestFloor, eastMask * 0.92);
           }
 
           diffuseColor *= sampledDiffuseColor;
@@ -1508,6 +1532,7 @@ export function generateMeadowTrees(
     if (isInsidePond(x, z, 4.5)) return false;
     if (isInsideAlpineLake(x, z, 18.0)) return false;
     if (isOnWoodStructure(x, z, 5.5)) return false;
+    if (isInsideDarkForest(x, z, 8.0)) return false;
     if (getDistanceToFootpath(x, z) < 4.6) return false;
     for (let i = 0; i < shadeSpots.length; i++) {
       const s = shadeSpots[i];

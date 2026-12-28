@@ -14,6 +14,11 @@ import {
   isInsideAlpineLake,
   isOnWoodStructure,
   ALPINE_LAKE_WATER_Y,
+  isInsideDarkForest,
+  isInsideWaterfallPool,
+  getDarkForestCanopyFactor,
+  getWaterfallPoolNormDist,
+  WATERFALL_Z,
 } from './terrainUtils';
 import { IS_MOBILE_DEVICE } from '../utils/device';
 import { TimeOfDay, TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
@@ -62,6 +67,10 @@ const DETAIL_PATCH_SIZE = 152;
 const DETAIL_HALF_PATCH = DETAIL_PATCH_SIZE * 0.5;
 
 const UP_VEC = new THREE.Vector3(0, 1, 0);
+const FOREST_HEMI_SKY = new THREE.Color('#3b5954');
+const FOREST_HEMI_GROUND = new THREE.Color('#141f18');
+const FOREST_FOG_COLOR = new THREE.Color('#182422');
+const _tmpLightColor = new THREE.Color();
 
 const CONTACT_SHADOW_OPACITY: Record<TimeOfDay, number> = {
   morning: 0.56,
@@ -237,6 +246,8 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       const alpineGravelCol = new THREE.Color('#a6aba3');
       const alpineWetStoneCol = new THREE.Color('#64726e');
       const alpineLakeBedCol = new THREE.Color('#394b4d');
+      const darkForestCol = new THREE.Color('#5a644e');
+      const grottoPoolCol = new THREE.Color('#8cb5a3');
       const tmpCol = new THREE.Color();
 
       for (let i = 0; i < tPos.count; i++) {
@@ -289,6 +300,19 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
               const deepBlend = THREE.MathUtils.smoothstep(ALPINE_LAKE_WATER_Y - y, 0.4, 5.5);
               tmpCol.lerp(alpineLakeBedCol, deepBlend * 0.92);
             }
+          }
+        }
+
+        // Dark mossy woodland humus & sunlit turquoise waterfall pool bed on the eastern trail
+        if (x > 236 && Math.abs(z - WATERFALL_Z) < 112) {
+          const eastTint =
+            THREE.MathUtils.smoothstep(x, 238, 260) *
+            (1 - THREE.MathUtils.smoothstep(Math.abs(z - WATERFALL_Z), 68, 110));
+          tmpCol.lerp(darkForestCol, eastTint * 0.76);
+          const wNorm = getWaterfallPoolNormDist(x, z);
+          if (wNorm < 1.25) {
+            const poolTint = 1 - THREE.MathUtils.smoothstep(wNorm, 0.65, 1.25);
+            tmpCol.lerp(grottoPoolCol, poolTint * 0.72);
           }
         }
 
@@ -605,7 +629,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         isInsidePond(x, z, 0.35) ||
         getDistanceToFootpath(x, z) < 2.1 ||
         isInsideAlpineLake(x, z, 11.5) ||
-        isOnWoodStructure(x, z, 2.0)
+        isOnWoodStructure(x, z, 2.0) ||
+        isInsideDarkForest(x, z, 2.0) ||
+        isInsideWaterfallPool(x, z, 2.5)
       ) {
         scratch.pos.set(x, -50, z);
         scratch.quat.identity();
@@ -1083,6 +1109,10 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       }
 
       // Smoothly transition sun angle, light colors, contact shadows, and fog for time of day
+      // + dynamic eerie twilight mood shift inside the dense Dark Forest canopy (opening back up at the Waterfall Grotto!)
+      const playerWorldX = playerPosRef ? playerPosRef.current.x : px;
+      const playerWorldZ = playerPosRef ? playerPosRef.current.z : pz;
+      const forestGloom = getDarkForestCanopyFactor(playerWorldX, playerWorldZ);
       const blend = 1 - Math.exp(-3.2 * dt);
       currentSunOffsetRef.current.lerp(lightTargets.sunOffset, blend);
       assets.contactShadowMat.opacity = THREE.MathUtils.lerp(
@@ -1092,24 +1122,33 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       );
 
       if (hemiLightRef.current) {
-        hemiLightRef.current.color.lerp(lightTargets.hemiSky, blend);
-        hemiLightRef.current.groundColor.lerp(lightTargets.hemiGround, blend);
+        const targetHemiIntensity = lightTargets.hemiIntensity * THREE.MathUtils.lerp(1.0, 0.56, forestGloom);
+        _tmpLightColor.copy(lightTargets.hemiSky).lerp(FOREST_HEMI_SKY, forestGloom * 0.85);
+        hemiLightRef.current.color.lerp(_tmpLightColor, blend);
+        _tmpLightColor.copy(lightTargets.hemiGround).lerp(FOREST_HEMI_GROUND, forestGloom * 0.88);
+        hemiLightRef.current.groundColor.lerp(_tmpLightColor, blend);
         hemiLightRef.current.intensity = THREE.MathUtils.lerp(
           hemiLightRef.current.intensity,
-          lightTargets.hemiIntensity,
+          targetHemiIntensity,
           blend
         );
       }
       if (fogRef.current) {
-        fogRef.current.color.lerp(lightTargets.fogColor, blend);
+        _tmpLightColor.copy(lightTargets.fogColor).lerp(FOREST_FOG_COLOR, forestGloom * 0.92);
+        const targetFogNear = THREE.MathUtils.lerp(240, 14, forestGloom);
+        const targetFogFar = THREE.MathUtils.lerp(1200, 84, forestGloom);
+        fogRef.current.color.lerp(_tmpLightColor, blend);
+        fogRef.current.near = THREE.MathUtils.lerp(fogRef.current.near, targetFogNear, blend);
+        fogRef.current.far = THREE.MathUtils.lerp(fogRef.current.far, targetFogFar, blend);
       }
 
       // Keep directional sun shadow frustum centered near player as they cross hills
       if (sunLightRef.current) {
+        const targetSunIntensity = lightTargets.sunIntensity * THREE.MathUtils.lerp(1.0, 0.24, forestGloom);
         sunLightRef.current.color.lerp(lightTargets.sunColor, blend);
         sunLightRef.current.intensity = THREE.MathUtils.lerp(
           sunLightRef.current.intensity,
-          lightTargets.sunIntensity,
+          targetSunIntensity,
           blend
         );
 
