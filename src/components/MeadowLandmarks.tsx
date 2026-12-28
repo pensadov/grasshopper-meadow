@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import {
   EnvironmentMode,
   FOOTPATH_CONTROL_POINTS,
+  FOOTPATH_CORE_POINTS,
   POND_CENTER,
   POND_WATER_Y,
   getPondRadiusAtAngle,
@@ -67,7 +68,7 @@ function createFootpathGeometry(envMode: EnvironmentMode): THREE.BufferGeometry 
     0.5
   );
 
-  const lengthSteps = IS_MOBILE_DEVICE ? 150 : 230;
+  const lengthSteps = IS_MOBILE_DEVICE ? 210 : 340;
   const acrossOffsets = [-1.0, -0.45, 0.0, 0.45, 1.0];
   const acrossAlphas = [0.0, 0.92, 1.0, 0.92, 0.0];
   const colsPerRow = acrossOffsets.length;
@@ -95,9 +96,9 @@ function createFootpathGeometry(envMode: EnvironmentMode): THREE.BufferGeometry 
     const perpX = -tan.z;
     const perpZ = tan.x;
 
-    // Taper smoothly at the two distant ends of the footpath
+    // Taper gently just beyond the playable map borders (±WORLD_WALK_BOUND)
     const endFade =
-      THREE.MathUtils.smoothstep(u, 0.0, 0.04) * (1 - THREE.MathUtils.smoothstep(u, 0.96, 1.0));
+      THREE.MathUtils.smoothstep(u, 0.0, 0.01) * (1 - THREE.MathUtils.smoothstep(u, 0.99, 1.0));
     const halfWidth = 1.55 + Math.sin(u * 26.0) * 0.22 + Math.cos(u * 11.0) * 0.14;
 
     for (let j = 0; j < colsPerRow; j++) {
@@ -151,7 +152,7 @@ function createFootpathGeometry(envMode: EnvironmentMode): THREE.BufferGeometry 
  */
 function createWoodenFencesGeometry(envMode: EnvironmentMode): THREE.BufferGeometry {
   const curve = new THREE.CatmullRomCurve3(
-    FOOTPATH_CONTROL_POINTS.map(([x, z]) => new THREE.Vector3(x, 0, z)),
+    FOOTPATH_CORE_POINTS.map(([x, z]) => new THREE.Vector3(x, 0, z)),
     false,
     'catmullrom',
     0.5
