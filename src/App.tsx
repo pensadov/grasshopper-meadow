@@ -589,7 +589,7 @@ export default function App() {
       ? rawTimeParam
       : 'golden';
 
-  const [bugCount, setBugCount] = useState(12);
+  const [bugCount, setBugCount] = useState(18);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(initialTimeOfDay);
   const [audioEnabled, setAudioEnabled] = useState(false);
@@ -1412,7 +1412,7 @@ export default function App() {
               </div>
 
               {/* Contextual Landmark Exploration Chips */}
-              <div className="flex flex-wrap justify-end items-center gap-1.5">
+              <div className="flex flex-col items-end gap-1.5">
                 {showVisitLake && (
                   <button
                     onClick={handleVisitLake}
@@ -1440,7 +1440,7 @@ export default function App() {
                     title="Glide back to the starting Clearing (R)"
                   >
                     <Home size={11} />
-                    <span>Back to Clearing</span>
+                    <span>Clearing</span>
                   </button>
                 )}
               </div>
