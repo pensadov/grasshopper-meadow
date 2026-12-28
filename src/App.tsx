@@ -31,7 +31,7 @@ import { IS_MOBILE_DEVICE } from './utils/device';
 import { TimeOfDay, TIME_OF_DAY_ORDER, TIME_OF_DAY_PRESETS } from './utils/atmosphere';
 import { MeadowAudioEngine, FootstepSurface } from './utils/meadowAudio';
 import { 
-  ZoomIn, ZoomOut, RotateCcw, Bug, Zap, ZapOff, Leaf, Eye,
+  ZoomIn, ZoomOut, Zap, ZapOff, Leaf, Eye,
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses, Flame, Trees, Box,
   ChevronUp, ChevronDown, LocateFixed, Shuffle, Move, Microscope,
   Volume2, VolumeX, Sun, Sunrise, Sunset, Moon, Compass, Waves, Home
@@ -1221,44 +1221,33 @@ export default function App() {
       <div className="absolute top-0 left-0 w-full h-full p-6 pointer-events-none">
         {/* Top Left Controls */}
         <div className="absolute top-6 left-6 pointer-events-auto flex flex-row items-start gap-2.5">
-          <div 
-            className="bg-white/80 backdrop-blur-md p-3 rounded-2xl shadow-xl border border-white/50 flex flex-col gap-2.5 min-w-[216px] max-h-[calc(100dvh-6.5rem)] overflow-y-auto"
+          <div
+            className={`bg-white/80 backdrop-blur-md rounded-2xl shadow-xl border border-white/50 flex flex-col max-h-[calc(100dvh-6.5rem)] overflow-y-auto ${
+              controlsCollapsed ? 'p-1.5 gap-0' : 'p-3 gap-2.5 min-w-[216px]'
+            }`}
           >
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Bug className="text-lime-600 w-4 h-4 shrink-0" />
-                <h1 className="text-xs font-bold text-slate-800 uppercase tracking-tight whitespace-nowrap">Meadow Calm</h1>
-              </div>
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={toggleAudio}
-                  className={`p-1.5 rounded-lg transition-colors ${
-                    audioEnabled
-                      ? 'bg-lime-100 text-lime-700 hover:bg-lime-200'
-                      : 'hover:bg-slate-100 text-slate-400'
-                  }`}
-                  title={audioEnabled ? "Mute Meadow Audio" : "Play Ambient Meadow Audio"}
-                  aria-label={audioEnabled ? "Mute Meadow Audio" : "Play Ambient Meadow Audio"}
-                >
-                  {audioEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
-                </button>
-                <button 
-                  onClick={() => window.location.reload()}
-                  className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 transition-colors"
-                  title="Reset All"
-                >
-                  <RotateCcw size={14} />
-                </button>
-                <button
-                  onClick={() => setControlsCollapsed(prev => !prev)}
-                  className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-500 transition-colors"
-                  title={controlsCollapsed ? "Expand Controls" : "Collapse Controls"}
-                  aria-expanded={!controlsCollapsed}
-                  aria-label={controlsCollapsed ? "Expand Controls" : "Collapse Controls"}
-                >
-                  {controlsCollapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
-                </button>
-              </div>
+            <div className="flex items-center justify-end gap-1">
+              <button
+                onClick={toggleAudio}
+                className={`p-1.5 rounded-lg transition-colors ${
+                  audioEnabled
+                    ? 'bg-lime-100 text-lime-700 hover:bg-lime-200'
+                    : 'hover:bg-slate-100 text-slate-400'
+                }`}
+                title={audioEnabled ? "Mute Meadow Audio" : "Play Ambient Meadow Audio"}
+                aria-label={audioEnabled ? "Mute Meadow Audio" : "Play Ambient Meadow Audio"}
+              >
+                {audioEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+              </button>
+              <button
+                onClick={() => setControlsCollapsed(prev => !prev)}
+                className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-500 transition-colors"
+                title={controlsCollapsed ? "Expand Controls" : "Collapse Controls"}
+                aria-expanded={!controlsCollapsed}
+                aria-label={controlsCollapsed ? "Expand Controls" : "Collapse Controls"}
+              >
+                {controlsCollapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+              </button>
             </div>
             
             {!controlsCollapsed && (
