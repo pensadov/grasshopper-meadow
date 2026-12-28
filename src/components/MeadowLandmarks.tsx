@@ -66,7 +66,7 @@ function createFootpathGeometry(): THREE.BufferGeometry {
     0.5
   );
 
-  const lengthSteps = IS_MOBILE_DEVICE ? 210 : 340;
+  const lengthSteps = IS_MOBILE_DEVICE ? 240 : 380;
   const acrossOffsets = [-1.0, -0.45, 0.0, 0.45, 1.0];
   const acrossAlphas = [0.0, 0.92, 1.0, 0.92, 0.0];
   const colsPerRow = acrossOffsets.length;
@@ -79,6 +79,8 @@ function createFootpathGeometry(): THREE.BufferGeometry {
   const centerCol = new THREE.Color('#c8ab7e');
   const rutCol = new THREE.Color('#b59466');
   const edgeCol = new THREE.Color('#8e8554');
+  const darkForestLoam = new THREE.Color('#473b2d');
+  const darkForestMossEdge = new THREE.Color('#2d3826');
   const tmp = new THREE.Color();
 
   const pt = new THREE.Vector3();
@@ -94,9 +96,12 @@ function createFootpathGeometry(): THREE.BufferGeometry {
     const perpX = -tan.z;
     const perpZ = tan.x;
 
-    // Taper gently at the far east border while keeping the west stairhead arrival solid
-    const endFade = THREE.MathUtils.smoothstep(u, 0.0, 0.01);
-    const halfWidth = 1.55 + Math.sin(u * 26.0) * 0.22 + Math.cos(u * 11.0) * 0.14;
+    // Taper gently at the eastern waterfall pool shore (u -> 0) while keeping west stairhead solid
+    const endFade = THREE.MathUtils.smoothstep(u, 0.0, 0.018);
+    const forestShade = THREE.MathUtils.smoothstep(pt.x, 244, 266);
+    const halfWidth =
+      (1.55 + Math.sin(u * 26.0) * 0.22 + Math.cos(u * 11.0) * 0.14) *
+      THREE.MathUtils.lerp(1.0, 0.84, forestShade);
 
     for (let j = 0; j < colsPerRow; j++) {
       const f = acrossOffsets[j];
@@ -107,17 +112,20 @@ function createFootpathGeometry(): THREE.BufferGeometry {
 
       positions.push(wx, groundY + lift, wz);
 
-      // Subtle mottled earthen warmth along the trail
+      // Subtle mottled earthen warmth along the trail, shifting to damp shadowy woodland loam in the Dark Forest
       const pebbleNoise =
         0.5 +
         0.3 * Math.sin(wx * 0.75 + wz * 0.55) +
         0.2 * Math.cos(wx * 1.4 - wz * 1.1);
       if (Math.abs(f) >= 0.95) {
         tmp.copy(edgeCol);
+        if (forestShade > 0.01) tmp.lerp(darkForestMossEdge, forestShade * 0.88);
       } else if (Math.abs(f) >= 0.4) {
         tmp.lerpColors(rutCol, centerCol, pebbleNoise * 0.55);
+        if (forestShade > 0.01) tmp.lerp(darkForestLoam, forestShade * 0.78);
       } else {
         tmp.lerpColors(rutCol, centerCol, 0.5 + pebbleNoise * 0.5);
+        if (forestShade > 0.01) tmp.lerp(darkForestLoam, forestShade * 0.74);
       }
 
       colors.push(tmp.r, tmp.g, tmp.b);

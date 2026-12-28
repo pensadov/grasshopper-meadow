@@ -42,8 +42,20 @@ export const ALPINE_LAKE_WATER_Y = -2.2;
 export const ALPINE_LAKE_PLAYABLE_MIN_Z = -126;
 export const ALPINE_LAKE_PLAYABLE_MAX_Z = 46;
 
+// Eastern Dark Forest Trail & Hidden Basalt Waterfall Grotto (opposite end of the footpath)
+export const FOREST_ENTRANCE_X = 252;
+export const FOREST_ENTRANCE_Z = -56;
+export const WATERFALL_POOL_CENTER = { x: 340, z: -54 };
+export const WATERFALL_POOL_WATER_Y = 3.2;
+export const WATERFALL_POOL_RX = 17.5;
+export const WATERFALL_POOL_RZ = 21.5;
+export const WATERFALL_CLIFF_X = 356.2;
+export const WATERFALL_CLIFF_TOP_Y = 12.6;
+export const WATERFALL_Z = -54;
+export const EAST_GROTTO_MAX_X = 342;
+
 export interface LandmarkPoint {
-  id: 'clearing' | 'pond' | 'ridge' | 'eastRise' | 'lake';
+  id: 'clearing' | 'pond' | 'ridge' | 'eastRise' | 'lake' | 'waterfall';
   label: string;
   x: number;
   z: number;
@@ -56,6 +68,7 @@ export const LANDMARK_LOCATIONS: LandmarkPoint[] = [
   { id: 'ridge', label: 'West Ridge', x: -146, z: -132, color: '#d97706' },
   { id: 'eastRise', label: 'East Rise', x: 108, z: 18, color: '#10b981' },
   { id: 'lake', label: 'Alpine Lake', x: -316, z: STAIR_Z, color: '#2563eb' },
+  { id: 'waterfall', label: 'Waterfall', x: 325, z: WATERFALL_Z, color: '#14b8a6' },
 ];
 
 // Core winding countryside dirt footpath through East Rise, Clearing, Valley Pond overlook, and West Ridge
@@ -75,9 +88,14 @@ export const FOOTPATH_CORE_POINTS: [number, number][] = [
   [-192, -88],
 ];
 
-// Full winding footpath extending to the east border and arriving squarely at the west stairhead deck
+// Full winding footpath extending from the Hidden Waterfall Grotto through the Dark Forest
+// across the meadow and arriving squarely at the west Alpine Lake stairhead deck
 export const FOOTPATH_CONTROL_POINTS: [number, number][] = [
-  [WORLD_WALK_BOUND + 4, -56],
+  [321.5, -54],
+  [308, -59],
+  [292, -62],
+  [272, -48],
+  [FOREST_ENTRANCE_X, FOREST_ENTRANCE_Z],
   [230, -64],
   [192, -52],
   ...FOOTPATH_CORE_POINTS,
@@ -94,9 +112,111 @@ const FOOTPATH_SAMPLES: [number, number][] = (() => {
     'catmullrom',
     0.5
   );
-  const pts = curve.getSpacedPoints(280);
+  const pts = curve.getSpacedPoints(340);
   return pts.map((p) => [p.x, p.z] as [number, number]);
 })();
+
+// Pre-sampled X-monotonic lookup table for the winding Dark Forest trail centerline (x in [246, 324])
+const DARK_FOREST_PATH_MIN_X = 246;
+const DARK_FOREST_PATH_MAX_X = 324;
+const DARK_FOREST_PATH_STEPS = 78;
+const DARK_FOREST_PATH_Z_LUT: Float32Array = (() => {
+  const lut = new Float32Array(DARK_FOREST_PATH_STEPS + 1);
+  const eastSamples = FOOTPATH_SAMPLES.filter(([sx]) => sx >= 240 && sx <= 326);
+  for (let i = 0; i <= DARK_FOREST_PATH_STEPS; i++) {
+    const tx = DARK_FOREST_PATH_MIN_X + (i / DARK_FOREST_PATH_STEPS) * (DARK_FOREST_PATH_MAX_X - DARK_FOREST_PATH_MIN_X);
+    let bestZ = -55;
+    let bestDist = Infinity;
+    for (let j = 0; j < eastSamples.length; j++) {
+      const d = Math.abs(eastSamples[j][0] - tx);
+      if (d < bestDist) {
+        bestDist = d;
+        bestZ = eastSamples[j][1];
+      }
+    }
+    lut[i] = bestZ;
+  }
+  return lut;
+})();
+
+/**
+ * Centerline Z coordinate of the winding Dark Forest trail at world X (x in [246, 324]).
+ */
+export function getDarkForestPathZ(x: number): number {
+  const t = THREE.MathUtils.clamp(
+    (x - DARK_FOREST_PATH_MIN_X) / (DARK_FOREST_PATH_MAX_X - DARK_FOREST_PATH_MIN_X),
+    0,
+    1
+  );
+  const idxF = t * DARK_FOREST_PATH_STEPS;
+  const i0 = Math.floor(idxF);
+  const i1 = Math.min(DARK_FOREST_PATH_STEPS, i0 + 1);
+  return THREE.MathUtils.lerp(DARK_FOREST_PATH_Z_LUT[i0], DARK_FOREST_PATH_Z_LUT[i1], idxF - i0);
+}
+
+/**
+ * Normalized organic radial distance from the Hidden Waterfall plunge pool center (1.0 = water shoreline).
+ */
+export function getWaterfallPoolNormDist(x: number, z: number): number {
+  const dx = x - WATERFALL_POOL_CENTER.x;
+  const dz = z - WATERFALL_POOL_CENTER.z;
+  const nx = dx / WATERFALL_POOL_RX;
+  const nz = dz / WATERFALL_POOL_RZ;
+  const r = Math.hypot(nx, nz);
+  if (r < 0.001) return 0;
+  const theta = Math.atan2(nz, nx);
+  const organic =
+    1 +
+    0.075 * Math.cos(theta * 2 + 0.35) +
+    0.045 * Math.sin(theta * 3 - 0.7) +
+    0.025 * Math.cos(theta * 4 + 1.1);
+  return r / organic;
+}
+
+/**
+ * True if (x, z) lies inside the Waterfall plunge pool water (plus optional margin in world units).
+ */
+export function isInsideWaterfallPool(x: number, z: number, margin = 0): boolean {
+  if (x < WATERFALL_POOL_CENTER.x - WATERFALL_POOL_RX - 8 - margin) return false;
+  if (Math.abs(z - WATERFALL_POOL_CENTER.z) > WATERFALL_POOL_RZ + 8 + margin) return false;
+  const rx = WATERFALL_POOL_RX + margin;
+  const rz = WATERFALL_POOL_RZ + margin;
+  const dx = x - WATERFALL_POOL_CENTER.x;
+  const dz = z - WATERFALL_POOL_CENTER.z;
+  const nx = dx / rx;
+  const nz = dz / rz;
+  const r = Math.hypot(nx, nz);
+  if (r < 0.001) return true;
+  const theta = Math.atan2(nz, nx);
+  const organic =
+    1 +
+    0.075 * Math.cos(theta * 2 + 0.35) +
+    0.045 * Math.sin(theta * 3 - 0.7) +
+    0.025 * Math.cos(theta * 4 + 1.1);
+  return r < organic;
+}
+
+/**
+ * True if (x, z) lies inside the dense eastern Dark Forest / Waterfall Grotto zone.
+ */
+export function isInsideDarkForest(x: number, z: number, margin = 0): boolean {
+  return x > FOREST_ENTRANCE_X - 8 - margin && Math.abs(z - WATERFALL_Z) < 76 + margin;
+}
+
+/**
+ * Returns 0..1 canopy gloom factor:
+ * - 0.0 in the open sunny meadow
+ * - Ramps smoothly to 1.0 inside the dense dark old-growth forest tunnel (x in [260, 314])
+ * - Opens back down to ~0.16 when emerging into the sunlit Waterfall Grotto clearing (x >= 324)
+ */
+export function getDarkForestCanopyFactor(x: number, z: number): number {
+  if (x < 238) return 0;
+  const zDist = Math.abs(z - getDarkForestPathZ(x));
+  const zMask = 1 - THREE.MathUtils.smoothstep(zDist, 32, 66);
+  const enter = THREE.MathUtils.smoothstep(x, 244, 264);
+  const grottoOpen = THREE.MathUtils.smoothstep(x, 311, 325);
+  return THREE.MathUtils.clamp(enter * zMask * (1 - grottoOpen * 0.84), 0, 1);
+}
 
 /**
  * Eastern shoreline X coordinate of the Alpine Lake as a function of Z.
@@ -274,9 +394,13 @@ export function getTerrainHeight(x: number, z: number): number {
     Math.cos((x * 0.042 + z * 0.038) - 0.75) * 1.25 +
     1.8;
 
-  // Gentle distant rim rise near the far east/north/south world horizons (suppressed toward west lake valley)
+  // Gentle distant rim rise near the far north/south horizons (suppressed toward west lake & east forest valleys)
   const westValleySuppress = 1 - THREE.MathUtils.smoothstep(-x, 200, 260);
-  const rimBlend = THREE.MathUtils.smoothstep(r, 245, 365) * westValleySuppress;
+  const eastForestSuppress =
+    1 -
+    THREE.MathUtils.smoothstep(x, 210, 265) *
+      (1 - THREE.MathUtils.smoothstep(Math.abs(z - WATERFALL_Z), 55, 115));
+  const rimBlend = THREE.MathUtils.smoothstep(r, 245, 365) * westValleySuppress * eastForestSuppress;
   const rimRise = rimBlend * (4.5 + Math.sin(x * 0.03 - z * 0.025) * 1.8);
 
   let h = gentleHills + broadHills * hillBlend + rimRise;
@@ -358,6 +482,60 @@ export function getTerrainHeight(x: number, z: number): number {
       const valleyWidthMask = 1 - THREE.MathUtils.smoothstep(absLakeDz, 150, 225);
       const dropBlend = THREE.MathUtils.smoothstep(bluffTopX + 5 - x, 0, 10) * valleyWidthMask;
       h = THREE.MathUtils.lerp(h, lakesideY, dropBlend);
+    }
+  }
+
+  // Sculpt the Eastern Dark Forest Ravine Trail & Hidden Basalt Waterfall Grotto Pool
+  if (x > 224 && Math.abs(z - WATERFALL_Z) < 118) {
+    const forestEnter = THREE.MathUtils.smoothstep(x, 228, 256);
+    const valleyZMask = 1 - THREE.MathUtils.smoothstep(Math.abs(z - WATERFALL_Z), 68, 114);
+    const forestZone = forestEnter * valleyZMask;
+
+    // 1. Sunken mossy forest trail gently descending from meadow entrance (+5.5m) toward grotto shore (+3.85m)
+    const pathZ = getDarkForestPathZ(x);
+    const distFromTrail = Math.abs(z - pathZ);
+    const trailProgress = THREE.MathUtils.clamp((x - 246) / 76, 0, 1);
+    const trailFloorY =
+      THREE.MathUtils.lerp(5.45, 3.85, trailProgress) +
+      Math.sin(x * 0.12 + z * 0.08) * 0.16;
+
+    // Raised shadowy earthen ravine banks flanking north & south of the narrow dark trail
+    const bankRise =
+      THREE.MathUtils.smoothstep(distFromTrail, 7.5, 28.0) *
+      (3.6 + 1.4 * Math.sin(x * 0.065 - z * 0.055));
+    const ravineTargetY = trailFloorY + bankRise * (1 - THREE.MathUtils.smoothstep(x, 312, 336));
+    h = THREE.MathUtils.lerp(h, ravineTargetY, forestZone * 0.92);
+
+    // 2. Sculpt the Waterfall Grotto Plunge Pool bowl, western viewing ledge, and raised eastern cliff terrace
+    const wNormR = getWaterfallPoolNormDist(x, z);
+    if (wNormR < 2.35) {
+      const grottoPull = 1 - THREE.MathUtils.smoothstep(wNormR, 1.05, 2.25);
+      const shoreHeight =
+        WATERFALL_POOL_WATER_Y +
+        0.52 +
+        Math.max(0, wNormR - 1.0) * 1.15 +
+        Math.sin(x * 0.14 - z * 0.12) * 0.14;
+      h = THREE.MathUtils.lerp(h, shoreHeight, grottoPull * 0.95);
+
+      // Dip cleanly beneath WATERFALL_POOL_WATER_Y inside the turquoise plunge pool
+      if (wNormR < 1.08) {
+        const poolDepthT = 1 - THREE.MathUtils.smoothstep(wNormR, 0.18, 1.06);
+        const poolBedY = WATERFALL_POOL_WATER_Y - 2.35 * Math.pow(poolDepthT, 1.15);
+        const poolInnerBlend = 1 - THREE.MathUtils.smoothstep(wNormR, 0.72, 1.08);
+        h = THREE.MathUtils.lerp(h, poolBedY, poolInnerBlend);
+      }
+    }
+
+    // 3. Raise the earthen forest terrace behind the semicircular basalt waterfall cliff (east, NE, SE rim)
+    const dxPool = x - WATERFALL_POOL_CENTER.x;
+    const dzPool = z - WATERFALL_POOL_CENTER.z;
+    const angleFromPool = Math.atan2(dzPool, dxPool); // 0 = due east (+X behind waterfall)
+    const eastArcMask = 1 - THREE.MathUtils.smoothstep(Math.abs(angleFromPool), 1.08, 1.72);
+    const cliffRimRise = THREE.MathUtils.smoothstep(wNormR, 0.96, 1.32) * eastArcMask;
+    if (cliffRimRise > 0.001) {
+      const upperTerraceY =
+        WATERFALL_CLIFF_TOP_Y + 0.65 + Math.sin(z * 0.09) * 0.9 + Math.cos(x * 0.08) * 0.6;
+      h = THREE.MathUtils.lerp(h, upperTerraceY, cliffRimRise);
     }
   }
 

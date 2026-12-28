@@ -13,6 +13,7 @@ import { MeadowRealistic } from './components/Meadow_realistic';
 import { MeadowWildlife } from './components/MeadowWildlife';
 import { MeadowLandmarks } from './components/MeadowLandmarks';
 import { AlpineLakeWorld } from './components/AlpineLakeWorld';
+import { DarkForestWaterfallWorld } from './components/DarkForestWaterfallWorld';
 import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/AnalyzeMode';
 import {
   getTerrainHeight,
@@ -42,6 +43,15 @@ import {
   ALPINE_LAKE_PLAYABLE_MAX_Z,
   getAlpineLakeShoreX,
   getWoodStructureHeight,
+  FOREST_ENTRANCE_X,
+  FOREST_ENTRANCE_Z,
+  WATERFALL_POOL_CENTER,
+  WATERFALL_POOL_RX,
+  WATERFALL_POOL_RZ,
+  WATERFALL_Z,
+  EAST_GROTTO_MAX_X,
+  getDarkForestPathZ,
+  isInsideWaterfallPool,
 } from './components/terrainUtils';
 import { mulberry32 } from './components/meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from './utils/device';
@@ -51,7 +61,7 @@ import {
   ZoomIn, Zap, ZapOff,
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses,
   ChevronUp, ChevronDown, LocateFixed, Move, Microscope,
-  Volume2, VolumeX, Sun, Sunrise, Sunset, Moon, Compass, Waves, Home, Mountain
+  Volume2, VolumeX, Sun, Sunrise, Sunset, Moon, Compass, Waves, Home, Mountain, TreePine
 } from 'lucide-react';
 
 const EYE_HEIGHT = 2.15;
@@ -117,13 +127,39 @@ const LAKE_PIER_POSE: PlayerPose = {
   pitch: 0.04,
 };
 
+// Right on the eastern dirt footpath gazing into the looming shadowed Dark Forest entrance
+const FOREST_ENTRANCE_POSE: PlayerPose = {
+  x: FOREST_ENTRANCE_X - 10.5,
+  z: FOREST_ENTRANCE_Z - 2.5,
+  yaw: Math.atan2(-14, -2.5),
+  pitch: -0.02,
+};
+
+// Deep inside the eerie mist-shrouded Dark Forest corridor looking east toward the hidden grotto
+const DEEP_FOREST_POSE: PlayerPose = {
+  x: 286,
+  z: getDarkForestPathZ(286),
+  yaw: -Math.PI * 0.48,
+  pitch: -0.02,
+};
+
+// Emerging onto the mossy western viewing ledge overlooking the luminous jade pool and basalt waterfall
+const WATERFALL_GROTTO_POSE: PlayerPose = {
+  x: 321.5,
+  z: WATERFALL_Z,
+  yaw: -Math.PI * 0.5,
+  pitch: 0.09,
+};
+
 function clampPlayerXZ(
   x: number,
   z: number,
   prevX?: number,
   prevZ?: number
 ): [number, number] {
-  let cx = THREE.MathUtils.clamp(x, PIER_END_X + 0.65, WORLD_WALK_BOUND);
+  const inEastCorridorZ = z >= WATERFALL_Z - 42 && z <= WATERFALL_Z + 42;
+  const maxEastX = inEastCorridorZ ? EAST_GROTTO_MAX_X : WORLD_WALK_BOUND;
+  let cx = THREE.MathUtils.clamp(x, PIER_END_X + 0.65, maxEastX);
   let cz = THREE.MathUtils.clamp(z, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
 
   // Keep player grounded on the shallow Valley Pond shore
@@ -176,6 +212,32 @@ function clampPlayerXZ(
   } else if (cx < shoreX + 0.9) {
     // Stop cleanly right at the shallow pebbly alpine water's edge
     cx = shoreX + 0.9;
+  }
+
+  // Eastern Dark Forest Corridor & Hidden Waterfall Grotto bounds
+  if (cx > FOREST_ENTRANCE_X + 2) {
+    if (cx < 316) {
+      // Gently guide walkers through the dense shadowy old-growth corridor flanking the winding dirt trail
+      const pathZ = getDarkForestPathZ(cx);
+      cz = THREE.MathUtils.clamp(cz, pathZ - 14.5, pathZ + 14.5);
+    } else {
+      // Sunlit Waterfall Grotto clearing: walk around the mossy west/north/south shores without wading into deep pool
+      cz = THREE.MathUtils.clamp(cz, WATERFALL_Z - 30, WATERFALL_Z + 30);
+      cx = Math.min(cx, EAST_GROTTO_MAX_X);
+      if (isInsideWaterfallPool(cx, cz, -0.35)) {
+        const dx = (cx - WATERFALL_POOL_CENTER.x) / WATERFALL_POOL_RX;
+        const dz = (cz - WATERFALL_POOL_CENTER.z) / WATERFALL_POOL_RZ;
+        const theta = Math.hypot(dx, dz) > 0.01 ? Math.atan2(dz, dx) : Math.PI;
+        const organic =
+          1 +
+          0.075 * Math.cos(theta * 2 + 0.35) +
+          0.045 * Math.sin(theta * 3 - 0.7) +
+          0.025 * Math.cos(theta * 4 + 1.1);
+        const safeR = organic * 0.99;
+        cx = Math.min(EAST_GROTTO_MAX_X, WATERFALL_POOL_CENTER.x + Math.cos(theta) * WATERFALL_POOL_RX * safeR);
+        cz = WATERFALL_POOL_CENTER.z + Math.sin(theta) * WATERFALL_POOL_RZ * safeR;
+      }
+    }
   }
 
   return [cx, cz];
@@ -491,7 +553,7 @@ const FirstPersonRig = ({
     // Focus point slightly ahead of the player so grasshoppers, streamed grass, & shadows stay active all the way to the pier
     const fwdX = -Math.sin(yawRef.current);
     const fwdZ = -Math.cos(yawRef.current);
-    const focusX = THREE.MathUtils.clamp(posXRef.current + fwdX * 8, PIER_END_X - 10, WORLD_WALK_BOUND);
+    const focusX = THREE.MathUtils.clamp(posXRef.current + fwdX * 8, PIER_END_X - 10, EAST_GROTTO_MAX_X + 14);
     const focusZ = THREE.MathUtils.clamp(posZRef.current + fwdZ * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
     playerFocusRef.current.set(focusX, getTerrainMeshHeight(focusX, focusZ), focusZ);
     playerPosRef.current.set(posXRef.current, currentYRef.current - EYE_HEIGHT, posZRef.current);
@@ -616,6 +678,12 @@ export default function App() {
       ? LAKE_STAIRS_OVERLOOK_POSE
       : gotoParam === 'lakeshore'
       ? LAKE_PIER_POSE
+      : gotoParam === 'forest'
+      ? FOREST_ENTRANCE_POSE
+      : gotoParam === 'deepforest'
+      ? DEEP_FOREST_POSE
+      : gotoParam === 'waterfall'
+      ? WATERFALL_GROTTO_POSE
       : CLEARING_POSE;
   const savedPoseRef = useRef<PlayerPose>({ ...initialPose });
   const initialStandingY = getStandingHeight(initialPose.x, initialPose.z);
@@ -690,6 +758,15 @@ export default function App() {
     audioEngineRef.current?.setTimeOfDay(timeOfDay);
   }, [timeOfDay]);
 
+  // Modulate procedural rushing waterfall audio smoothly as the player approaches the Hidden Grotto
+  useEffect(() => {
+    const engine = audioEngineRef.current;
+    if (!engine) return;
+    const dist = Math.hypot(navStatus.x - 355, navStatus.z - WATERFALL_Z);
+    const prox = 1 - THREE.MathUtils.smoothstep(dist, 22, 108);
+    engine.setWaterfallProximity(prox);
+  }, [navStatus.x, navStatus.z, audioEnabled]);
+
   useEffect(() => {
     return () => {
       audioEngineRef.current?.dispose();
@@ -752,6 +829,11 @@ export default function App() {
   const handleVisitLake = () => {
     fovTargetRef.current = DEFAULT_FOV;
     glideGoalRef.current = { ...LAKE_STAIRS_OVERLOOK_POSE };
+  };
+
+  const handleVisitForest = () => {
+    fovTargetRef.current = DEFAULT_FOV;
+    glideGoalRef.current = { ...FOREST_ENTRANCE_POSE };
   };
 
   // Sync Escape key exit while in Analyze mode
@@ -1104,6 +1186,10 @@ export default function App() {
                 timeOfDay={timeOfDay}
                 paused={analyzeMode}
               />
+              <DarkForestWaterfallWorld
+                timeOfDay={timeOfDay}
+                paused={analyzeMode}
+              />
               <MeadowWildlife
                 timeOfDay={timeOfDay}
                 playerFocusRef={playerFocusRef}
@@ -1314,6 +1400,8 @@ export default function App() {
           const distFromClearing = Math.hypot(navStatus.x, navStatus.z);
           const distFromPond = Math.hypot(navStatus.x - POND_CENTER.x, navStatus.z - POND_CENTER.z);
           const distFromLake = Math.hypot(navStatus.x - (-298), navStatus.z - STAIR_Z);
+          const distFromForest = Math.hypot(navStatus.x - FOREST_ENTRANCE_X, navStatus.z - FOREST_ENTRANCE_Z);
+          const distFromWaterfall = Math.hypot(navStatus.x - WATERFALL_POOL_CENTER.x, navStatus.z - WATERFALL_Z);
           const headingDeg = (navStatus.headingRad * 180) / Math.PI;
           const normDeg = ((headingDeg % 360) + 360) % 360;
           const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -1327,11 +1415,15 @@ export default function App() {
             areaLabel = 'Alpine Lake';
           } else if (navStatus.x < -246 && Math.abs(navStatus.z - STAIR_Z) < 18) {
             areaLabel = 'Lake Stairs';
+          } else if (navStatus.x > 314 && Math.abs(navStatus.z - WATERFALL_Z) < 36) {
+            areaLabel = 'Waterfall';
+          } else if (navStatus.x > 240 && Math.abs(navStatus.z - WATERFALL_Z) < 48) {
+            areaLabel = 'Dark Forest';
           } else if (distFromPond < 36) {
             areaLabel = 'Valley Pond';
           } else {
             for (const lm of LANDMARK_LOCATIONS) {
-              if (lm.id === 'clearing' || lm.id === 'pond' || lm.id === 'lake') continue;
+              if (lm.id === 'clearing' || lm.id === 'pond' || lm.id === 'lake' || lm.id === 'waterfall') continue;
               if (Math.hypot(navStatus.x - lm.x, navStatus.z - lm.z) < 38) {
                 areaLabel = lm.label;
                 break;
@@ -1342,12 +1434,13 @@ export default function App() {
           const showBackToClearing = distFromClearing > 36;
           const showVisitPond = distFromPond > 34;
           const showVisitLake = distFromLake > 58;
+          const showVisitForest = distFromForest > 32 && distFromWaterfall > 42 && navStatus.x < 246;
 
           return (
             <div className="absolute top-4 right-4 sm:top-6 sm:right-6 pointer-events-auto flex flex-col items-end gap-1.5">
               <div
                 className="bg-white/80 backdrop-blur-md px-2.5 py-2 rounded-2xl shadow-xl border border-white/50 flex items-center gap-2.5"
-                title="Compass rose with landmark indicators (Lime: Clearing, Sky: Valley Pond, Amber: West Ridge, Royal Blue: Alpine Lake)"
+                title="Compass rose with landmark indicators (Lime: Clearing, Sky: Valley Pond, Amber: West Ridge, Royal Blue: Alpine Lake, Teal: Waterfall)"
               >
                 {/* Live Rotating Compass Dial */}
                 <div className="relative w-9 h-9 rounded-full bg-slate-100/90 border border-slate-200/90 flex items-center justify-center shrink-0">
@@ -1421,6 +1514,16 @@ export default function App() {
                   >
                     <Mountain size={11} />
                     <span>Alpine Lake</span>
+                  </button>
+                )}
+                {showVisitForest && (
+                  <button
+                    onClick={handleVisitForest}
+                    className="flex items-center gap-1.5 bg-white/80 hover:bg-teal-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-teal-200/80 text-teal-800 transition-all text-[9px] font-bold uppercase tracking-wider"
+                    title="Glide to the Dark Forest entrance leading to the hidden Waterfall"
+                  >
+                    <TreePine size={11} />
+                    <span>Dark Forest</span>
                   </button>
                 )}
                 {showVisitPond && (

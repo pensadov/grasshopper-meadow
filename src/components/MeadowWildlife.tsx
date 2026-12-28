@@ -1,7 +1,12 @@
 import React, { useMemo, useRef, useEffect } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { getTerrainHeight, ALPINE_LAKE_WATER_Y } from './terrainUtils';
+import {
+  getTerrainHeight,
+  ALPINE_LAKE_WATER_Y,
+  isInsideWaterfallPool,
+  WATERFALL_POOL_WATER_Y,
+} from './terrainUtils';
 import { mulberry32 } from './meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from '../utils/device';
 import { TimeOfDay, TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
@@ -306,7 +311,8 @@ export const MeadowWildlife: React.FC<MeadowWildlifeProps> = React.memo(
             b.orbitRz *
             b.speed;
 
-          const groundY = Math.max(getTerrainHeight(x, z), ALPINE_LAKE_WATER_Y + 0.5);
+          const wfFloor = isInsideWaterfallPool(x, z, 2.5) ? WATERFALL_POOL_WATER_Y + 0.65 : -99;
+          const groundY = Math.max(getTerrainHeight(x, z), ALPINE_LAKE_WATER_Y + 0.5, wfFloor);
           const bob = Math.sin(t * 2.4 + b.phase) * 0.35 + Math.sin(t * 5.2 + b.phase) * 0.08;
           const y = groundY + b.height + bob;
           const heading = Math.atan2(vx, vz);
@@ -359,7 +365,8 @@ export const MeadowWildlife: React.FC<MeadowWildlifeProps> = React.memo(
         if (z - fz > POLLEN_HALF) z -= POLLEN_PATCH;
         else if (z - fz < -POLLEN_HALF) z += POLLEN_PATCH;
 
-        const gY = Math.max(getTerrainHeight(x, z), ALPINE_LAKE_WATER_Y + 0.5);
+        const wfFloor = isInsideWaterfallPool(x, z, 2.5) ? WATERFALL_POOL_WATER_Y + 0.55 : -99;
+        const gY = Math.max(getTerrainHeight(x, z), ALPINE_LAKE_WATER_Y + 0.5, wfFloor);
         const y = gY + baseHeights[i] + Math.sin(t * 0.9 + phases[i]) * 0.45;
         pArr[idx] = x;
         pArr[idx + 1] = y;
