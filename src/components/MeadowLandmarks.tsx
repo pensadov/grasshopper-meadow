@@ -3,7 +3,6 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
-  EnvironmentMode,
   FOOTPATH_CONTROL_POINTS,
   FOOTPATH_CORE_POINTS,
   POND_CENTER,
@@ -17,7 +16,6 @@ import { IS_MOBILE_DEVICE } from '../utils/device';
 import { TimeOfDay, TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
 
 interface MeadowLandmarksProps {
-  envMode: EnvironmentMode;
   timeOfDay: TimeOfDay;
   paused?: boolean;
 }
@@ -60,7 +58,7 @@ function paintWoodBox(
  * Builds a terrain-hugging winding dirt footpath ribbon with feathered alpha edges
  * so it blends naturally into the surrounding meadow grass.
  */
-function createFootpathGeometry(envMode: EnvironmentMode): THREE.BufferGeometry {
+function createFootpathGeometry(): THREE.BufferGeometry {
   const curve = new THREE.CatmullRomCurve3(
     FOOTPATH_CONTROL_POINTS.map(([x, z]) => new THREE.Vector3(x, 0, z)),
     false,
@@ -105,7 +103,7 @@ function createFootpathGeometry(envMode: EnvironmentMode): THREE.BufferGeometry 
       const f = acrossOffsets[j];
       const wx = pt.x + perpX * f * halfWidth;
       const wz = pt.z + perpZ * f * halfWidth;
-      const groundY = getTerrainMeshHeight(wx, wz, envMode);
+      const groundY = getTerrainMeshHeight(wx, wz);
       const lift = Math.abs(f) >= 0.99 ? 0.012 : 0.032;
 
       positions.push(wx, groundY + lift, wz);
@@ -150,7 +148,7 @@ function createFootpathGeometry(envMode: EnvironmentMode): THREE.BufferGeometry 
  * Builds scenic weathered cedar split-rail fence sections along stretches of the footpath
  * without boxing the player in.
  */
-function createWoodenFencesGeometry(envMode: EnvironmentMode): THREE.BufferGeometry {
+function createWoodenFencesGeometry(): THREE.BufferGeometry {
   const curve = new THREE.CatmullRomCurve3(
     FOOTPATH_CORE_POINTS.map(([x, z]) => new THREE.Vector3(x, 0, z)),
     false,
@@ -185,7 +183,7 @@ function createWoodenFencesGeometry(envMode: EnvironmentMode): THREE.BufferGeome
       const offset = (3.4 + (rng() - 0.5) * 0.25) * side;
       const px = pt.x + perpX * offset;
       const pz = pt.z + perpZ * offset;
-      const py = getTerrainMeshHeight(px, pz, envMode);
+      const py = getTerrainMeshHeight(px, pz);
       postPositions.push(new THREE.Vector3(px, py, pz));
 
       // Sturdy weathered cedar post
@@ -227,7 +225,7 @@ function createWoodenFencesGeometry(envMode: EnvironmentMode): THREE.BufferGeome
 /**
  * Builds 4 rustic wooden trail signposts at key exploration landmarks pointing along the trail.
  */
-function createTrailMarkersGeometry(envMode: EnvironmentMode): THREE.BufferGeometry {
+function createTrailMarkersGeometry(): THREE.BufferGeometry {
   const markers: { x: number; z: number; planks: { yaw: number; y: number; tint: string }[] }[] = [
     // Clearing Trailhead (pointing NW to Valley Pond and SE to East Rise)
     {
@@ -263,7 +261,7 @@ function createTrailMarkersGeometry(envMode: EnvironmentMode): THREE.BufferGeome
 
   const parts: THREE.BufferGeometry[] = [];
   for (const m of markers) {
-    const gy = getTerrainMeshHeight(m.x, m.z, envMode);
+    const gy = getTerrainMeshHeight(m.x, m.z);
 
     // Tall cedar signpost
     const post = paintWoodBox(0.22, 2.45, 0.22, '#7d6249', '#463526');
@@ -357,13 +355,13 @@ function createPondWaterGeometry(): THREE.BufferGeometry {
 /**
  * Builds shoreline river boulders, floating lily pads, and lakeside cattail/reed clusters.
  */
-function createPondShoreAssets(envMode: EnvironmentMode) {
+function createPondShoreAssets() {
   const rng = mulberry32(842901);
   const stoneParts: THREE.BufferGeometry[] = [];
   const reedParts: THREE.BufferGeometry[] = [];
   const lilyParts: THREE.BufferGeometry[] = [];
 
-  const waterY = envMode === 'basic' ? 0.06 : POND_WATER_Y;
+  const waterY = POND_WATER_Y;
 
   // 1. Smooth water-worn shoreline stones
   const stoneCount = IS_MOBILE_DEVICE ? 24 : 42;
@@ -374,7 +372,7 @@ function createPondShoreAssets(envMode: EnvironmentMode) {
     const x = POND_CENTER.x + Math.cos(theta) * shoreR;
     const z = POND_CENTER.z + Math.sin(theta) * shoreR;
     if (getDistanceToFootpath(x, z) < 2.15) continue;
-    const y = getTerrainMeshHeight(x, z, envMode);
+    const y = getTerrainMeshHeight(x, z);
 
     const rad = 0.25 + rng() * 0.65;
     const rock = normalizeForMerge(new THREE.IcosahedronGeometry(rad, 1));
@@ -428,7 +426,7 @@ function createPondShoreAssets(envMode: EnvironmentMode) {
       const sx = cx + (rng() - 0.5) * 2.2;
       const sz = cz + (rng() - 0.5) * 2.2;
       if (getDistanceToFootpath(sx, sz) < 2.3) continue;
-      const sy = Math.min(getTerrainMeshHeight(sx, sz, envMode), waterY);
+      const sy = Math.min(getTerrainMeshHeight(sx, sz), waterY);
       const h = 1.35 + rng() * 0.95;
 
       const blade = normalizeForMerge(new THREE.ConeGeometry(0.045, h, 4, 2));
@@ -611,11 +609,11 @@ const WATER_PALETTES: Record<TimeOfDay, { deep: string; shallow: string }> = {
 };
 
 export const MeadowLandmarks: React.FC<MeadowLandmarksProps> = React.memo(
-  ({ envMode, timeOfDay, paused = false }) => {
+  ({ timeOfDay, paused = false }) => {
     const windUniforms = useMemo(() => ({ uTime: { value: 0 } }), []);
 
     const assets = useMemo(() => {
-      const footpathGeo = createFootpathGeometry(envMode);
+      const footpathGeo = createFootpathGeometry();
       const footpathMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
         roughness: 0.96,
@@ -654,8 +652,8 @@ export const MeadowLandmarks: React.FC<MeadowLandmarksProps> = React.memo(
           );
       };
 
-      const fenceGeo = createWoodenFencesGeometry(envMode);
-      const markerGeo = createTrailMarkersGeometry(envMode);
+      const fenceGeo = createWoodenFencesGeometry();
+      const markerGeo = createTrailMarkersGeometry();
       const woodMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
         roughness: 0.9,
@@ -689,7 +687,7 @@ export const MeadowLandmarks: React.FC<MeadowLandmarksProps> = React.memo(
         depthWrite: false,
       });
 
-      const shore = createPondShoreAssets(envMode);
+      const shore = createPondShoreAssets();
       const stoneMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
         roughness: 0.82,
@@ -740,7 +738,7 @@ export const MeadowLandmarks: React.FC<MeadowLandmarksProps> = React.memo(
           lilyMat.dispose();
         },
       };
-    }, [envMode, windUniforms]);
+    }, [windUniforms]);
 
     useEffect(() => {
       return () => {
@@ -778,7 +776,7 @@ export const MeadowLandmarks: React.FC<MeadowLandmarksProps> = React.memo(
 
     if (paused) return null;
 
-    const waterY = envMode === 'basic' ? 0.06 : POND_WATER_Y;
+    const waterY = POND_WATER_Y;
 
     return (
       <group>

@@ -3,12 +3,11 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import * as THREE from 'three';
 import { Minimize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
-import { GrasshopperHard } from './Grasshopper_hard';
 import { GrasshopperExtraHard } from './Grasshopper_extra_hard';
 import { GrasshopperUltraHard } from './Grasshopper_ultra_hard';
 import { MORPH_PALETTES } from './grasshopperExtraHardAssets';
 
-export type AnalyzeModelId = 'classic' | 'lifelike' | 'lubber';
+export type AnalyzeModelId = 'lifelike' | 'lubber';
 
 interface AnalyzeModeProps {
   initialModel?: AnalyzeModelId;
@@ -116,7 +115,6 @@ const SpecimenStage: React.FC<{
 
   return (
     <group position={[0, 0, 0]} rotation={[0, Math.PI * 0.16, 0]}>
-      {model === 'classic' && <GrasshopperHard {...modelProps} />}
       {model === 'lifelike' && <GrasshopperExtraHard {...modelProps} variant={variant} />}
       {model === 'lubber' && <GrasshopperUltraHard {...modelProps} variant={variant} />}
     </group>
@@ -242,7 +240,6 @@ export const AnalyzeOverlay: React.FC<AnalyzeOverlayProps> = ({
         <div className="flex items-center gap-1">
           {(
             [
-              { id: 'classic', label: 'Classic' },
               { id: 'lifelike', label: 'Lifelike' },
               { id: 'lubber', label: 'Lubber' },
             ] as const
