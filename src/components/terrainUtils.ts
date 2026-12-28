@@ -1,8 +1,6 @@
 import * as THREE from 'three';
 import { IS_MOBILE_DEVICE } from '../utils/device';
 
-export type EnvironmentMode = 'basic' | 'realistic';
-
 export const WORLD_WALK_BOUND = 260;
 export const WORLD_TERRAIN_SIZE = 760;
 export const TERRAIN_SEGMENTS = IS_MOBILE_DEVICE ? 72 : 160;
@@ -117,13 +115,10 @@ export function getDistanceToFootpath(x: number, z: number): number {
 }
 
 /**
- * Deterministic terrain elevation at world (x, z).
- * Returns 0 in 'basic' mode and expansive rolling meadow hills and valleys in 'realistic' mode,
- * including a gentle sculpted basin for the Valley Pond.
+ * Deterministic terrain elevation at world (x, z) across the rolling meadow hills,
+ * valleys, and sculpted Valley Pond basin.
  */
-export function getTerrainHeight(x: number, z: number, envMode: EnvironmentMode): number {
-  if (envMode === 'basic') return 0;
-
+export function getTerrainHeight(x: number, z: number): number {
   // Fine local undulations across the meadow floor
   const gentleHills =
     Math.sin(x * 0.085 + 0.35) * Math.cos(z * 0.075 - 0.2) * 0.44 +
@@ -173,9 +168,7 @@ export function getTerrainHeight(x: number, z: number, envMode: EnvironmentMode)
  * Matches the GPU mesh surface to float precision so ground-dwelling entities never sink
  * into tessellated valleys or ridges between vertices.
  */
-export function getTerrainMeshHeight(x: number, z: number, envMode: EnvironmentMode): number {
-  if (envMode === 'basic') return 0;
-
+export function getTerrainMeshHeight(x: number, z: number): number {
   const half = WORLD_TERRAIN_SIZE * 0.5;
   const segs = TERRAIN_SEGMENTS;
   const cell = WORLD_TERRAIN_SIZE / segs;
@@ -192,13 +185,13 @@ export function getTerrainMeshHeight(x: number, z: number, envMode: EnvironmentM
   const z0 = -half + row * cell;
   const z1 = z0 + cell;
 
-  const h10 = getTerrainHeight(x1, z0, envMode);
-  const h01 = getTerrainHeight(x0, z1, envMode);
+  const h10 = getTerrainHeight(x1, z0);
+  const h01 = getTerrainHeight(x0, z1);
   if (u + v <= 1) {
-    const h00 = getTerrainHeight(x0, z0, envMode);
+    const h00 = getTerrainHeight(x0, z0);
     return h00 + u * (h10 - h00) + v * (h01 - h00);
   }
-  const h11 = getTerrainHeight(x1, z1, envMode);
+  const h11 = getTerrainHeight(x1, z1);
   return h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
 }
 
@@ -208,17 +201,13 @@ export function getTerrainMeshHeight(x: number, z: number, envMode: EnvironmentM
 export function getTerrainNormal(
   x: number,
   z: number,
-  envMode: EnvironmentMode,
   target = new THREE.Vector3()
 ): THREE.Vector3 {
-  if (envMode === 'basic') {
-    return target.set(0, 1, 0);
-  }
   const eps = 0.25;
-  const hL = getTerrainHeight(x - eps, z, envMode);
-  const hR = getTerrainHeight(x + eps, z, envMode);
-  const hD = getTerrainHeight(x, z - eps, envMode);
-  const hU = getTerrainHeight(x, z + eps, envMode);
+  const hL = getTerrainHeight(x - eps, z);
+  const hR = getTerrainHeight(x + eps, z);
+  const hD = getTerrainHeight(x, z - eps);
+  const hU = getTerrainHeight(x, z + eps);
 
   return target.set(hL - hR, 2 * eps, hD - hU).normalize();
 }

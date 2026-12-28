@@ -5,17 +5,15 @@
 
 import React, { useState, useMemo, Suspense, useRef, useEffect, useCallback } from 'react';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
-import { PerspectiveCamera, Environment, ContactShadows } from '@react-three/drei';
+import { PerspectiveCamera } from '@react-three/drei';
 import { XR, createXRStore } from '@react-three/xr';
 import * as THREE from 'three';
 import { Grasshopper } from './components/Grasshopper';
-import { Meadow } from './components/Meadow';
 import { MeadowRealistic } from './components/Meadow_realistic';
 import { MeadowWildlife } from './components/MeadowWildlife';
 import { MeadowLandmarks } from './components/MeadowLandmarks';
 import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/AnalyzeMode';
 import {
-  EnvironmentMode,
   getTerrainHeight,
   getTerrainMeshHeight,
   WORLD_WALK_BOUND,
@@ -31,9 +29,9 @@ import { IS_MOBILE_DEVICE } from './utils/device';
 import { TimeOfDay, TIME_OF_DAY_ORDER, TIME_OF_DAY_PRESETS } from './utils/atmosphere';
 import { MeadowAudioEngine, FootstepSurface } from './utils/meadowAudio';
 import { 
-  ZoomIn, ZoomOut, Zap, ZapOff, Leaf, Eye,
-  ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses, Flame, Trees, Box,
-  ChevronUp, ChevronDown, LocateFixed, Shuffle, Move, Microscope,
+  ZoomIn, Zap, ZapOff,
+  ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses,
+  ChevronUp, ChevronDown, LocateFixed, Move, Microscope,
   Volume2, VolumeX, Sun, Sunrise, Sunset, Moon, Compass, Waves, Home
 } from 'lucide-react';
 
@@ -99,9 +97,9 @@ function clampPlayerXZ(x: number, z: number): [number, number] {
   return [cx, cz];
 }
 
-function getStandingHeight(x: number, z: number, envMode: EnvironmentMode): number {
-  const terrainY = getTerrainMeshHeight(x, z, envMode);
-  if (envMode === 'realistic' && isInsidePond(x, z, 0.5)) {
+function getStandingHeight(x: number, z: number): number {
+  const terrainY = getTerrainMeshHeight(x, z);
+  if (isInsidePond(x, z, 0.5)) {
     return Math.max(terrainY, POND_WATER_Y - 0.12) + EYE_HEIGHT;
   }
   return terrainY + EYE_HEIGHT;
@@ -145,16 +143,9 @@ type MovementState = {
 
 // Grounded first-person walking camera bound to the meadow floor
 const FirstPersonRig = ({
-  zoomFov,
-  setZoomFov,
   fovTargetRef,
   glideGoalRef,
-  followMode,
-  followedBugId,
-  onBreakFollow,
-  positionsRef,
   movement,
-  envMode,
   savedPoseRef,
   playerFocusRef,
   playerPosRef,
@@ -162,16 +153,9 @@ const FirstPersonRig = ({
   onNavUpdate,
   onFootstep,
 }: {
-  zoomFov: number;
-  setZoomFov: (v: number) => void;
   fovTargetRef: React.MutableRefObject<number | null>;
   glideGoalRef: React.MutableRefObject<CameraGlideGoal | null>;
-  followMode: boolean;
-  followedBugId: number | null;
-  onBreakFollow: () => void;
-  positionsRef: React.MutableRefObject<Map<number, THREE.Vector3>>;
   movement: MovementState;
-  envMode: EnvironmentMode;
   savedPoseRef: React.MutableRefObject<PlayerPose>;
   playerFocusRef: React.MutableRefObject<THREE.Vector3>;
   playerPosRef: React.MutableRefObject<THREE.Vector3>;
@@ -182,7 +166,7 @@ const FirstPersonRig = ({
   const { camera, gl } = useThree();
   const posXRef = useRef(savedPoseRef.current.x);
   const posZRef = useRef(savedPoseRef.current.z);
-  const currentYRef = useRef(getStandingHeight(savedPoseRef.current.x, savedPoseRef.current.z, envMode));
+  const currentYRef = useRef(getStandingHeight(savedPoseRef.current.x, savedPoseRef.current.z));
   const yawRef = useRef(savedPoseRef.current.yaw);
   const pitchRef = useRef(savedPoseRef.current.pitch);
   const targetYawRef = useRef(savedPoseRef.current.yaw);
@@ -193,7 +177,6 @@ const FirstPersonRig = ({
   const lastStepCycleRef = useRef(0);
   const isDraggingRef = useRef(false);
   const lastPointerRef = useRef({ x: 0, y: 0, id: -1 });
-  const lastUiSyncRef = useRef(0);
   const lastNavSyncRef = useRef(0);
   const lastReportedNavRef = useRef<NavStatus>({
     x: savedPoseRef.current.x,
@@ -210,13 +193,13 @@ const FirstPersonRig = ({
     pitchRef.current = pose.pitch;
     targetYawRef.current = pose.yaw;
     targetPitchRef.current = pose.pitch;
-    const eyeY = getStandingHeight(pose.x, pose.z, envMode);
+    const eyeY = getStandingHeight(pose.x, pose.z);
     currentYRef.current = eyeY;
 
     camera.rotation.order = 'YXZ';
     camera.position.set(pose.x, eyeY, pose.z);
     camera.rotation.set(pose.pitch, pose.yaw, 0);
-  }, [camera, envMode, savedPoseRef]);
+  }, [camera, savedPoseRef]);
 
   // Smooth click-and-drag / touch-drag look + scroll wheel optical FOV zoom
   useEffect(() => {
@@ -325,9 +308,6 @@ const FirstPersonRig = ({
       // 3. First-Person Walking & Strafing (WASD / Arrows / D-Pad)
       const isMovingInput = movement.forward || movement.backward || movement.left || movement.right;
       if (isMovingInput) {
-        if (followMode) {
-          onBreakFollow();
-        }
         const yAngle = yawRef.current;
         _forward.set(-Math.sin(yAngle), 0, -Math.cos(yAngle));
         _right.set(Math.cos(yAngle), 0, -Math.sin(yAngle));
@@ -349,43 +329,6 @@ const FirstPersonRig = ({
           posXRef.current = nx;
           posZRef.current = nz;
           isWalking = true;
-        }
-      } else if (followMode && followedBugId !== null) {
-        // 4. Grounded First-Person Follow Mode: walk calmly behind grasshopper & track with gaze
-        const bugPos = positionsRef.current.get(followedBugId);
-        if (bugPos) {
-          const dx = bugPos.x - posXRef.current;
-          const dz = bugPos.z - posZRef.current;
-          const horizDist = Math.hypot(dx, dz);
-          const desiredDist = 3.5;
-
-          if (horizDist > desiredDist + 0.35) {
-            const step = Math.min(horizDist - desiredDist, WALK_SPEED * 1.15 * dt);
-            const [nx, nz] = clampPlayerXZ(
-              posXRef.current + (dx / horizDist) * step,
-              posZRef.current + (dz / horizDist) * step
-            );
-            posXRef.current = nx;
-            posZRef.current = nz;
-            isWalking = step > 0.02;
-          }
-
-          if (!isDraggingRef.current && horizDist > 0.15) {
-            const lookYaw = Math.atan2(-dx, -dz);
-            const yawDiff = Math.atan2(
-              Math.sin(lookYaw - targetYawRef.current),
-              Math.cos(lookYaw - targetYawRef.current)
-            );
-            const dy = bugPos.y + 0.18 - currentYRef.current;
-            const lookPitch = THREE.MathUtils.clamp(
-              Math.atan2(dy, Math.max(0.5, horizDist)),
-              MIN_PITCH,
-              MAX_PITCH
-            );
-            const trackAlpha = 1 - Math.exp(-5.0 * dt);
-            targetYawRef.current += yawDiff * trackAlpha;
-            targetPitchRef.current = THREE.MathUtils.lerp(targetPitchRef.current, lookPitch, trackAlpha);
-          }
         }
       }
     }
@@ -411,9 +354,7 @@ const FirstPersonRig = ({
         lastStepCycleRef.current = stepCycle;
         if (onFootstep) {
           const surface: FootstepSurface =
-            envMode === 'realistic' && getDistanceToFootpath(posXRef.current, posZRef.current) < 2.15
-              ? 'path'
-              : 'grass';
+            getDistanceToFootpath(posXRef.current, posZRef.current) < 2.15 ? 'path' : 'grass';
           onFootstep(movement.sprint, surface);
         }
       }
@@ -425,7 +366,7 @@ const FirstPersonRig = ({
     wasWalkingRef.current = isWalking;
 
     // Bind camera height tightly to the ground surface directly underfoot
-    const desiredEyeY = getStandingHeight(posXRef.current, posZRef.current, envMode);
+    const desiredEyeY = getStandingHeight(posXRef.current, posZRef.current);
     currentYRef.current = THREE.MathUtils.lerp(
       currentYRef.current,
       desiredEyeY,
@@ -436,7 +377,7 @@ const FirstPersonRig = ({
     camera.position.set(posXRef.current, currentYRef.current + walkBobRef.current, posZRef.current);
     camera.rotation.set(pitchRef.current, yawRef.current, 0);
 
-    // 5. Smooth Optical FOV Zoom (scroll wheel & zoom slider without lifting off the ground)
+    // 4. Smooth Optical FOV Zoom (scroll wheel without lifting off the ground)
     const persp = camera as THREE.PerspectiveCamera;
     if (persp.isPerspectiveCamera && fovTargetRef.current !== null) {
       const targetFov = THREE.MathUtils.clamp(fovTargetRef.current, MIN_FOV, MAX_FOV);
@@ -457,7 +398,7 @@ const FirstPersonRig = ({
     const fwdZ = -Math.cos(yawRef.current);
     const focusX = THREE.MathUtils.clamp(posXRef.current + fwdX * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
     const focusZ = THREE.MathUtils.clamp(posZRef.current + fwdZ * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
-    playerFocusRef.current.set(focusX, getTerrainMeshHeight(focusX, focusZ, envMode), focusZ);
+    playerFocusRef.current.set(focusX, getTerrainMeshHeight(focusX, focusZ), focusZ);
     playerPosRef.current.set(posXRef.current, currentYRef.current - EYE_HEIGHT, posZRef.current);
 
     savedPoseRef.current = {
@@ -484,62 +425,9 @@ const FirstPersonRig = ({
         onNavUpdate(nextNav);
       }
     }
-
-    // Sync optical zoom FOV back to UI slider (~15fps)
-    if (persp.isPerspectiveCamera && now - lastUiSyncRef.current > 0.065) {
-      if (Math.abs(persp.fov - zoomFov) > 0.15) {
-        setZoomFov(persp.fov);
-        lastUiSyncRef.current = now;
-      }
-    }
   });
 
   return null;
-};
-
-// Component to show a pulsing circle under the followed bug
-const TargetIndicator = ({ 
-  enabled, 
-  targetId, 
-  positionsRef,
-  envMode
-}: { 
-  enabled: boolean, 
-  targetId: number | null, 
-  positionsRef: React.MutableRefObject<Map<number, THREE.Vector3>>,
-  envMode: EnvironmentMode
-}) => {
-  const meshRef = useRef<THREE.Mesh>(null);
-
-  useFrame((state) => {
-    if (!enabled || targetId === null || !meshRef.current) {
-      if (meshRef.current) meshRef.current.visible = false;
-      return;
-    }
-
-    const targetPos = positionsRef.current.get(targetId);
-    if (targetPos) {
-      meshRef.current.visible = true;
-      const groundY = getTerrainMeshHeight(targetPos.x, targetPos.z, envMode);
-      // Keep it just above the ground surface to avoid z-fighting
-      meshRef.current.position.set(targetPos.x, groundY + 0.03, targetPos.z);
-      
-      // Fixed scale (no pulsing)
-      meshRef.current.scale.set(1, 1, 1);
-      
-      // Slow rotation
-      meshRef.current.rotation.z = state.clock.getElapsedTime() * 0.5;
-    } else {
-      meshRef.current.visible = false;
-    }
-  });
-
-  return (
-    <mesh ref={meshRef} rotation={[-Math.PI / 2, 0, 0]} visible={false}>
-      <ringGeometry args={[0.42, 0.52, 32]} />
-      <meshBasicMaterial color="#3b82f6" transparent opacity={0.6} side={THREE.DoubleSide} />
-    </mesh>
-  );
 };
 
 const store = createXRStore({ emulate: false, offerSession: false });
@@ -597,10 +485,6 @@ export default function App() {
     () => (typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null),
     []
   );
-  const initialMode: 'easy' | 'hard' =
-    urlParams?.get('mode') === 'easy' ? 'easy' : 'hard';
-  const initialEnv: EnvironmentMode =
-    urlParams?.get('env') === 'basic' ? 'basic' : 'realistic';
   const rawTimeParam = urlParams?.get('time');
   const initialTimeOfDay: TimeOfDay =
     rawTimeParam === 'morning' ||
@@ -612,9 +496,6 @@ export default function App() {
 
   const [bugCount, setBugCount] = useState(12);
   const [jumpingEnabled, setJumpingEnabled] = useState(true);
-  const [zoomFov, setZoomFov] = useState(DEFAULT_FOV);
-  const [mode, setMode] = useState<'easy' | 'hard'>(initialMode);
-  const [envMode, setEnvMode] = useState<EnvironmentMode>(initialEnv);
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(initialTimeOfDay);
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [audioVolume, setAudioVolume] = useState(0.45);
@@ -635,14 +516,12 @@ export default function App() {
   const startAtPond = urlParams?.get('goto') === 'pond';
   const initialPose: PlayerPose = startAtPond ? POND_OVERLOOK_POSE : CLEARING_POSE;
   const savedPoseRef = useRef<PlayerPose>({ ...initialPose });
-  const initialStandingY = getStandingHeight(initialPose.x, initialPose.z, initialEnv);
+  const initialStandingY = getStandingHeight(initialPose.x, initialPose.z);
   const [navStatus, setNavStatus] = useState<NavStatus>({
     x: initialPose.x,
     z: initialPose.z,
     headingRad: -initialPose.yaw,
   });
-  const [followMode, setFollowMode] = useState(false);
-  const [followedBugId, setFollowedBugId] = useState<number | null>(null);
   const [movement, setMovement] = useState<MovementState>({
     forward: false,
     backward: false,
@@ -658,14 +537,14 @@ export default function App() {
   const playerFocusRef = useRef(
     new THREE.Vector3(
       initialPose.x - Math.sin(initialPose.yaw) * 8,
-      getTerrainHeight(initialPose.x, initialPose.z, initialEnv),
+      getTerrainHeight(initialPose.x, initialPose.z),
       initialPose.z - Math.cos(initialPose.yaw) * 8
     )
   );
   const playerPosRef = useRef(
     new THREE.Vector3(
       initialPose.x,
-      getTerrainMeshHeight(initialPose.x, initialPose.z, initialEnv),
+      getTerrainMeshHeight(initialPose.x, initialPose.z),
       initialPose.z
     )
   );
@@ -744,7 +623,7 @@ export default function App() {
       rotateRight: false,
       sprint: false,
     });
-    setAnalyzeModel(mode === 'easy' ? 'classic' : 'lubber');
+    setAnalyzeModel('lubber');
     setAnalyzeVariant(0);
     setAnalyzeMode(true);
   };
@@ -758,29 +637,14 @@ export default function App() {
     setAnalyzeVariant(0);
   };
 
-  const applyUiZoom = (nextFov: number) => {
-    const clamped = THREE.MathUtils.clamp(nextFov, MIN_FOV, MAX_FOV);
-    fovTargetRef.current = clamped;
-    setZoomFov(clamped);
-  };
-
   const handleResetView = () => {
-    setFollowMode(false);
     fovTargetRef.current = DEFAULT_FOV;
-    setZoomFov(DEFAULT_FOV);
     glideGoalRef.current = { ...CLEARING_POSE };
   };
 
   const handleVisitPond = () => {
-    setFollowMode(false);
     fovTargetRef.current = DEFAULT_FOV;
-    setZoomFov(DEFAULT_FOV);
     glideGoalRef.current = { ...POND_OVERLOOK_POSE };
-  };
-
-  const handleNextBug = () => {
-    if (bugCount <= 1) return;
-    setFollowedBugId((prev) => (prev === null ? 0 : (prev + 1) % bugCount));
   };
 
   // Sync Escape key exit while in Analyze mode
@@ -843,23 +707,6 @@ export default function App() {
       window.removeEventListener('blur', handleBlur);
     };
   }, [analyzeMode]);
-
-  // Pick a nearby bug to follow when mode is enabled
-  useEffect(() => {
-    if (followMode) {
-      const fx = playerFocusRef.current.x;
-      const fz = playerFocusRef.current.z;
-      const candidates = Array.from({ length: bugCount }, (_, i) => {
-        const pos = positionsRef.current.get(i);
-        const distSq = pos ? (pos.x - fx) * (pos.x - fx) + (pos.z - fz) * (pos.z - fz) : Infinity;
-        return { id: i, distSq };
-      }).sort((a, b) => a.distSq - b.distSq);
-      const poolSize = Math.min(5, candidates.length);
-      setFollowedBugId(candidates[Math.floor(Math.random() * poolSize)]?.id ?? 0);
-    } else {
-      setFollowedBugId(null);
-    }
-  }, [followMode, bugCount]);
 
   const grasshoppers = useMemo(() => {
     // Plastic-constant R2 2D low-discrepancy sequence keeps every prefix (1..25) evenly spread
@@ -1039,16 +886,14 @@ export default function App() {
     throw lastErr instanceof Error ? lastErr : new Error(fullMsg);
   }, []);
 
-  const handleUseBasicFallback = () => {
-    setEnvMode('basic');
-    setMode('easy');
+  const handleRetryScene = () => {
     setBugCount((c) => Math.min(c, 6));
     setContextLost(false);
     setGlError(null);
     setRenderStalled(false);
     setHasRenderedFrame(false);
     setRuntimeError(null);
-    setDiagStage('retrying-basic');
+    setDiagStage('retrying');
     setCanvasKey((k) => k + 1);
   };
 
@@ -1068,12 +913,12 @@ export default function App() {
           </p>
           <p className="mb-3 max-w-xs text-xs text-slate-600">
             {glError
-              ? 'If this tab previously crashed WebGL, closing and reopening it in Chrome usually clears the block. You can also try Basic Mode.'
-              : 'Reload to restore the scene, or switch to the lighter Basic environment.'}
+              ? 'If this tab previously crashed WebGL, closing and reopening it in Chrome usually clears the block.'
+              : 'Reload to restore the scene, or retry with fewer grasshoppers.'}
           </p>
           <div className="mb-4 max-w-xs break-words rounded-lg bg-white/80 px-3 py-2 text-left font-mono text-[10px] text-slate-600 border border-slate-200">
             <div>stage: {diagStage}</div>
-            <div>mobile: {String(IS_MOBILE_DEVICE)} · env: {envMode} · bugs: {bugCount}</div>
+            <div>mobile: {String(IS_MOBILE_DEVICE)} · bugs: {bugCount}</div>
             {glRendererInfo && <div>gpu: {glRendererInfo}</div>}
             {glError && <div className="text-rose-700">webgl: {glError}</div>}
             {runtimeError && <div className="text-rose-700">err: {runtimeError}</div>}
@@ -1086,10 +931,10 @@ export default function App() {
               Reload Scene
             </button>
             <button
-              onClick={handleUseBasicFallback}
+              onClick={handleRetryScene}
               className="rounded-xl bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow border border-slate-200"
             >
-              Use Basic Mode
+              Retry Lighter
             </button>
           </div>
         </div>
@@ -1108,28 +953,15 @@ export default function App() {
           {!analyzeMode ? (
             <>
               <FirstPersonRig
-                zoomFov={zoomFov}
-                setZoomFov={setZoomFov}
                 fovTargetRef={fovTargetRef}
                 glideGoalRef={glideGoalRef}
-                followMode={followMode}
-                followedBugId={followedBugId}
-                onBreakFollow={() => setFollowMode(false)}
-                positionsRef={positionsRef}
                 movement={movement}
-                envMode={envMode}
                 savedPoseRef={savedPoseRef}
                 playerFocusRef={playerFocusRef}
                 playerPosRef={playerPosRef}
                 playerMoveDirRef={playerMoveDirRef}
                 onNavUpdate={setNavStatus}
                 onFootstep={handleFootstep}
-              />
-              <TargetIndicator 
-                enabled={followMode} 
-                targetId={followedBugId} 
-                positionsRef={positionsRef}
-                envMode={envMode}
               />
               <PerspectiveCamera
                 makeDefault
@@ -1149,30 +981,19 @@ export default function App() {
 
           <group visible={!analyzeMode}>
             <Suspense fallback={null}>
-              {envMode === 'basic' ? (
-                <Meadow
-                  shadeSpots={SHADE_SPOTS}
-                  paused={analyzeMode}
-                  playerFocusRef={playerFocusRef}
-                  timeOfDay={timeOfDay}
-                />
-              ) : (
-                <MeadowRealistic
-                  shadeSpots={SHADE_SPOTS}
-                  paused={analyzeMode}
-                  playerFocusRef={playerFocusRef}
-                  playerPosRef={playerPosRef}
-                  bugPositionsRef={positionsRef}
-                  timeOfDay={timeOfDay}
-                />
-              )}
+              <MeadowRealistic
+                shadeSpots={SHADE_SPOTS}
+                paused={analyzeMode}
+                playerFocusRef={playerFocusRef}
+                playerPosRef={playerPosRef}
+                bugPositionsRef={positionsRef}
+                timeOfDay={timeOfDay}
+              />
               <MeadowLandmarks
-                envMode={envMode}
                 timeOfDay={timeOfDay}
                 paused={analyzeMode}
               />
               <MeadowWildlife
-                envMode={envMode}
                 timeOfDay={timeOfDay}
                 playerFocusRef={playerFocusRef}
                 paused={analyzeMode}
@@ -1187,14 +1008,11 @@ export default function App() {
                   jumpingEnabled={jumpingEnabled}
                   allPositions={positionsRef}
                   shadeSpots={SHADE_SPOTS}
-                  mode={mode}
                   hardVariant={gh.hardVariant}
-                  envMode={envMode}
                   paused={analyzeMode}
                   playerFocusRef={playerFocusRef}
                   playerPosRef={playerPosRef}
                   playerMoveDirRef={playerMoveDirRef}
-                  isFollowed={followMode && followedBugId === gh.id}
                   onJumpSound={handleJumpSound}
                   onLandSound={handleLandSound}
                 />
@@ -1375,153 +1193,9 @@ export default function App() {
                     </span>
                   </div>
                 </div>
-
-                {/* Difficulty Mode Selector */}
-                <div className="flex flex-col gap-1.5 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
-                  <div className="flex items-center justify-between px-0.5">
-                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Difficulty</span>
-                    <span className={`text-[9px] font-bold uppercase ${
-                      mode === 'easy' ? 'text-lime-700' : 'text-rose-600'
-                    }`}>
-                      {mode === 'easy' ? 'Easy' : 'Hard'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1">
-                    <button
-                      onClick={() => setMode('easy')}
-                      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-all ${
-                        mode === 'easy'
-                          ? 'bg-lime-100 text-lime-800 shadow-sm font-bold border border-lime-300'
-                          : 'bg-white/60 text-slate-500 hover:bg-slate-100'
-                      }`}
-                      title="Easy: Simplified realistic grasshoppers"
-                    >
-                      <Leaf size={12} />
-                      <span className="text-[9px] uppercase tracking-wider">Easy</span>
-                    </button>
-                    <button
-                      onClick={() => setMode('hard')}
-                      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-all ${
-                        mode === 'hard'
-                          ? 'bg-rose-100 text-rose-800 shadow-sm font-bold border border-rose-300'
-                          : 'bg-white/60 text-slate-500 hover:bg-slate-100'
-                      }`}
-                      title="Hard: Random mix of lifelike & Lubber grasshoppers"
-                    >
-                      <Flame size={12} />
-                      <span className="text-[9px] uppercase tracking-wider">Hard</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Environment Realism Selector */}
-                <div className="flex flex-col gap-1.5 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
-                  <div className="flex items-center justify-between px-0.5">
-                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Environment</span>
-                    <span className={`text-[9px] font-bold uppercase ${
-                      envMode === 'basic' ? 'text-slate-600' : 'text-emerald-700'
-                    }`}>
-                      {envMode === 'basic' ? 'Basic' : 'Realistic'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1">
-                    <button
-                      onClick={() => setEnvMode('basic')}
-                      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-all ${
-                        envMode === 'basic'
-                          ? 'bg-slate-200 text-slate-800 shadow-sm font-bold border border-slate-300'
-                          : 'bg-white/60 text-slate-500 hover:bg-slate-100'
-                      }`}
-                      title="Basic: Flat stylized meadow"
-                    >
-                      <Box size={12} />
-                      <span className="text-[9px] uppercase tracking-wider">Basic</span>
-                    </button>
-                    <button
-                      onClick={() => setEnvMode('realistic')}
-                      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-all ${
-                        envMode === 'realistic'
-                          ? 'bg-emerald-100 text-emerald-800 shadow-sm font-bold border border-emerald-300'
-                          : 'bg-white/60 text-slate-500 hover:bg-slate-100'
-                      }`}
-                      title="Realistic: Rolling hills, real grass blades, and wildflowers"
-                    >
-                      <Trees size={12} />
-                      <span className="text-[9px] uppercase tracking-wider">Realistic</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Follow Mode Bar */}
-                <div className="flex items-center justify-between gap-2 bg-slate-50/50 p-2 rounded-xl border border-slate-100">
-                  <div className="flex items-center gap-1.5">
-                    <Eye size={14} className={followMode ? "text-blue-600" : "text-slate-400"} />
-                    <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">
-                      {followMode ? "Tracking" : "Follow Cam"}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {followMode && bugCount > 1 && (
-                      <button
-                        onClick={handleNextBug}
-                        className="p-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 transition-colors border border-blue-200"
-                        title="Track Next Grasshopper"
-                      >
-                        <Shuffle size={12} />
-                      </button>
-                    )}
-                    <button
-                      onClick={() => setFollowMode(!followMode)}
-                      className={`py-1 px-2.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all ${
-                        followMode 
-                          ? 'bg-blue-100 text-blue-700 shadow-sm shadow-blue-200 border border-blue-300' 
-                          : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                      }`}
-                      title={followMode ? "Disable Follow Mode" : "Enable Follow Mode"}
-                    >
-                      {followMode ? "Active" : "Enable"}
-                    </button>
-                  </div>
-                </div>
               </>
             )}
           </div>
-
-          {/* Optical FOV Zoom Bar */}
-          {!controlsCollapsed && (
-            <div 
-              className="bg-white/80 backdrop-blur-md p-2 py-4 rounded-full shadow-xl border border-white/50 flex flex-col items-center gap-4 w-10"
-            >
-              <button 
-                onClick={() => applyUiZoom(zoomFov - 6)}
-                className="p-1.5 hover:bg-lime-100 rounded-full transition-colors text-slate-600 hover:text-lime-700"
-                title="Zoom In"
-              >
-                <ZoomIn size={16} />
-              </button>
-              
-              <div className="h-32 w-1 relative flex items-center justify-center">
-                <input 
-                  type="range" 
-                  min={MIN_FOV} 
-                  max={MAX_FOV} 
-                  step="0.5" 
-                  value={MIN_FOV + MAX_FOV - THREE.MathUtils.clamp(zoomFov, MIN_FOV, MAX_FOV)} 
-                  onChange={(e) => applyUiZoom(MIN_FOV + MAX_FOV - parseFloat(e.target.value))}
-                  className="absolute w-28 -rotate-90 cursor-pointer accent-lime-600 appearance-none bg-slate-200 h-1 rounded-full"
-                  style={{ transformOrigin: 'center' }}
-                />
-              </div>
-
-              <button 
-                onClick={() => applyUiZoom(zoomFov + 6)}
-                className="p-1.5 hover:bg-lime-100 rounded-full transition-colors text-slate-600 hover:text-lime-700"
-                title="Zoom Out"
-              >
-                <ZoomOut size={16} />
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Top Right Exploration Compass & Landmark Chip */}

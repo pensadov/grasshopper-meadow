@@ -1,13 +1,12 @@
 import React, { useMemo, useRef, useEffect } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { EnvironmentMode, getTerrainHeight } from './terrainUtils';
+import { getTerrainHeight } from './terrainUtils';
 import { mulberry32 } from './meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from '../utils/device';
 import { TimeOfDay, TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
 
 interface MeadowWildlifeProps {
-  envMode: EnvironmentMode;
   timeOfDay: TimeOfDay;
   playerFocusRef: React.MutableRefObject<THREE.Vector3>;
   paused?: boolean;
@@ -109,7 +108,7 @@ const POLLEN_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 export const MeadowWildlife: React.FC<MeadowWildlifeProps> = React.memo(
-  ({ envMode, timeOfDay, playerFocusRef, paused = false }) => {
+  ({ timeOfDay, playerFocusRef, paused = false }) => {
     const bLeftRef = useRef<THREE.InstancedMesh>(null);
     const bRightRef = useRef<THREE.InstancedMesh>(null);
     const birdLeftRef = useRef<THREE.InstancedMesh>(null);
@@ -307,7 +306,7 @@ export const MeadowWildlife: React.FC<MeadowWildlifeProps> = React.memo(
             b.orbitRz *
             b.speed;
 
-          const groundY = getTerrainHeight(x, z, envMode);
+          const groundY = getTerrainHeight(x, z);
           const bob = Math.sin(t * 2.4 + b.phase) * 0.35 + Math.sin(t * 5.2 + b.phase) * 0.08;
           const y = groundY + b.height + bob;
           const heading = Math.atan2(vx, vz);
@@ -360,7 +359,7 @@ export const MeadowWildlife: React.FC<MeadowWildlifeProps> = React.memo(
         if (z - fz > POLLEN_HALF) z -= POLLEN_PATCH;
         else if (z - fz < -POLLEN_HALF) z += POLLEN_PATCH;
 
-        const gY = getTerrainHeight(x, z, envMode);
+        const gY = getTerrainHeight(x, z);
         const y = gY + baseHeights[i] + Math.sin(t * 0.9 + phases[i]) * 0.45;
         pArr[idx] = x;
         pArr[idx + 1] = y;

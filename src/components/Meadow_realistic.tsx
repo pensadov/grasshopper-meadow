@@ -234,7 +234,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       for (let i = 0; i < tPos.count; i++) {
         const x = tPos.getX(i);
         const z = tPos.getZ(i);
-        const y = getTerrainHeight(x, z, 'realistic');
+        const y = getTerrainHeight(x, z);
         tPos.setY(i, y);
 
         const heightNorm = THREE.MathUtils.clamp((y + 2.0) / 10.5, 0, 1);
@@ -492,7 +492,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         if (!trunkMesh || !foliageMesh) return;
         for (let i = 0; i < list.length; i++) {
           const t = list[i];
-          const y = getTerrainMeshHeight(t.x, t.z, 'realistic') - 0.18;
+          const y = getTerrainMeshHeight(t.x, t.z) - 0.18;
           pos.set(t.x, y, t.z);
           euler.set(t.leanX, t.rotY, t.leanZ);
           quat.setFromEuler(euler);
@@ -529,8 +529,8 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       let idx = 0;
 
       const placeShadow = (x: number, z: number, diameterX: number, diameterZ: number, yaw: number, lift: number) => {
-        const y = getTerrainMeshHeight(x, z, 'realistic') + lift;
-        getTerrainNormal(x, z, 'realistic', normal);
+        const y = getTerrainMeshHeight(x, z) + lift;
+        getTerrainNormal(x, z, normal);
         slopeQuat.setFromUnitVectors(UP_VEC, normal);
         yawQuat.setFromAxisAngle(UP_VEC, yaw);
         quat.copy(slopeQuat).multiply(yawQuat);
@@ -579,8 +579,8 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         scratch.matrix.compose(scratch.pos, scratch.quat, scratch.scl);
         return;
       }
-      const y = getTerrainMeshHeight(x, z, 'realistic') + yOffset;
-      getTerrainNormal(x, z, 'realistic', scratch.normal);
+      const y = getTerrainMeshHeight(x, z) + yOffset;
+      getTerrainNormal(x, z, scratch.normal);
       scratch.slopeQuat.setFromUnitVectors(UP_VEC, scratch.normal);
       scratch.quat.identity().slerp(scratch.slopeQuat, slopeBlend);
       scratch.yawQuat.setFromAxisAngle(UP_VEC, yaw);
@@ -954,7 +954,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           const dSq = bdx * bdx + bdz * bdz;
           if (dSq > 676) return; // > 26 units from player: out of local detail view
 
-          const groundY = getTerrainMeshHeight(pos.x, pos.z, 'realistic');
+          const groundY = getTerrainMeshHeight(pos.x, pos.z);
           const airHeight = pos.y - groundY;
           let st = landState.get(id);
           if (!st) {
@@ -1087,7 +1087,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         }
         const sx = lastLightCenterRef.current.x;
         const sz = lastLightCenterRef.current.z;
-        const sy = getTerrainHeight(sx, sz, 'realistic');
+        const sy = getTerrainHeight(sx, sz);
         sunLightRef.current.position.set(
           sx + currentSunOffsetRef.current.x,
           sy + currentSunOffsetRef.current.y,
@@ -1248,7 +1248,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
 
           {/* Realistic Shade Spots grounded across the hills & valleys */}
           {shadeSpots.map((spot, i) => {
-            const y = getTerrainMeshHeight(spot.pos[0], spot.pos[2], 'realistic');
+            const y = getTerrainMeshHeight(spot.pos[0], spot.pos[2]);
             return (
               <group key={i} position={[spot.pos[0], y, spot.pos[2]]}>
                 {spot.type === 'rock' ? (
