@@ -369,7 +369,7 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
       const starPos = new Float32Array(STAR_COUNT * 3);
       const starPhase = new Float32Array(STAR_COUNT);
       const starSize = new Float32Array(STAR_COUNT);
-      const starRadius = 520;
+      const starRadius = 1300;
       for (let i = 0; i < STAR_COUNT; i++) {
         const theta = starRng() * Math.PI * 2;
         // Distribute across upper dome (elevation 14° to 86°)
@@ -583,7 +583,8 @@ export const MeadowSky: React.FC<MeadowSkyProps> = React.memo(
           const dist = Math.hypot(dx, dz);
           const edgeFade = 1 - THREE.MathUtils.smoothstep(dist, CLOUD_HALF_SPAN * 0.72, CLOUD_HALF_SPAN * 0.98);
 
-          pos.set(c.x, c.y, c.z);
+          const alpineLift = THREE.MathUtils.smoothstep(-c.x, 235, 390) * 185;
+          pos.set(c.x, c.y + alpineLift, c.z);
           euler.set(0, c.rotY, 0);
           quat.setFromEuler(euler);
           scl.set(c.sx * edgeFade, c.sy * edgeFade, c.sz * edgeFade);

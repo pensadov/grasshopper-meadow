@@ -12,6 +12,7 @@ import { Grasshopper } from './components/Grasshopper';
 import { MeadowRealistic } from './components/Meadow_realistic';
 import { MeadowWildlife } from './components/MeadowWildlife';
 import { MeadowLandmarks } from './components/MeadowLandmarks';
+import { AlpineLakeWorld } from './components/AlpineLakeWorld';
 import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/AnalyzeMode';
 import {
   getTerrainHeight,
@@ -23,6 +24,24 @@ import {
   getPondRadiusAtAngle,
   isInsidePond,
   getDistanceToFootpath,
+  STAIR_Z,
+  STAIR_TOP_DECK_START_X,
+  STAIR_TOP_DECK_END_X,
+  STAIR_MID_LANDING_START_X,
+  STAIR_MID_LANDING_END_X,
+  STAIR_BOTTOM_DECK_START_X,
+  STAIR_BOTTOM_DECK_END_X,
+  STAIR_HALF_WIDTH,
+  STAIR_MID_HALF_WIDTH,
+  PIER_START_X,
+  PIER_TERRACE_START_X,
+  PIER_END_X,
+  PIER_HALF_WIDTH,
+  PIER_TERRACE_HALF_WIDTH,
+  ALPINE_LAKE_PLAYABLE_MIN_Z,
+  ALPINE_LAKE_PLAYABLE_MAX_Z,
+  getAlpineLakeShoreX,
+  getWoodStructureHeight,
 } from './components/terrainUtils';
 import { mulberry32 } from './components/meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from './utils/device';
@@ -32,7 +51,7 @@ import {
   ZoomIn, Zap, ZapOff,
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses,
   ChevronUp, ChevronDown, LocateFixed, Move, Microscope,
-  Volume2, VolumeX, Sun, Sunrise, Sunset, Moon, Compass, Waves, Home
+  Volume2, VolumeX, Sun, Sunrise, Sunset, Moon, Compass, Waves, Home, Mountain
 } from 'lucide-react';
 
 const EYE_HEIGHT = 2.15;
@@ -82,10 +101,32 @@ const POND_OVERLOOK_POSE: PlayerPose = {
   pitch: -0.15,
 };
 
-function clampPlayerXZ(x: number, z: number): [number, number] {
-  let cx = THREE.MathUtils.clamp(x, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
+// Right at the west end of the footpath looking straight down the 28 wooden steps to the mountain lake
+const LAKE_STAIRS_OVERLOOK_POSE: PlayerPose = {
+  x: -249.5,
+  z: STAIR_Z,
+  yaw: Math.PI * 0.5,
+  pitch: -0.16,
+};
+
+// Standing at the end of the wooden lakeside viewing pier surrounded by mountains
+const LAKE_PIER_POSE: PlayerPose = {
+  x: PIER_END_X + 1.8,
+  z: STAIR_Z,
+  yaw: Math.PI * 0.5,
+  pitch: 0.04,
+};
+
+function clampPlayerXZ(
+  x: number,
+  z: number,
+  prevX?: number,
+  prevZ?: number
+): [number, number] {
+  let cx = THREE.MathUtils.clamp(x, PIER_END_X + 0.65, WORLD_WALK_BOUND);
   let cz = THREE.MathUtils.clamp(z, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
-  // Keep player grounded on the shallow shore instead of walking into deep pond water
+
+  // Keep player grounded on the shallow Valley Pond shore
   if (isInsidePond(cx, cz, -1.2)) {
     const dx = cx - POND_CENTER.x;
     const dz = cz - POND_CENTER.z;
@@ -94,11 +135,58 @@ function clampPlayerXZ(x: number, z: number): [number, number] {
     cx = POND_CENTER.x + Math.cos(theta) * shoreR;
     cz = POND_CENTER.z + Math.sin(theta) * shoreR;
   }
+
+  // Western Alpine Bluff, Wooden Staircase, Pebble Beach, & Lakeside Pier bounds
+  if (cx < -WORLD_WALK_BOUND) {
+    cz = THREE.MathUtils.clamp(cz, ALPINE_LAKE_PLAYABLE_MIN_Z, ALPINE_LAKE_PLAYABLE_MAX_Z);
+  }
+
+  // Handrail guidance while walking on the 28-step wooden staircase flights & mid-landing
+  const onStairX = cx >= STAIR_BOTTOM_DECK_START_X - 0.1 && cx <= STAIR_TOP_DECK_END_X + 0.1;
+  const wasOnStairs =
+    prevX !== undefined &&
+    prevZ !== undefined &&
+    prevX >= STAIR_BOTTOM_DECK_END_X - 0.5 &&
+    prevX <= STAIR_TOP_DECK_START_X + 0.5 &&
+    Math.abs(prevZ - STAIR_Z) <= STAIR_MID_HALF_WIDTH + 0.2;
+
+  if (onStairX && (wasOnStairs || Math.abs(cz - STAIR_Z) <= STAIR_MID_HALF_WIDTH + 0.25)) {
+    const isMidLanding = cx <= STAIR_MID_LANDING_START_X && cx >= STAIR_MID_LANDING_END_X;
+    const railHalfW = (isMidLanding ? STAIR_MID_HALF_WIDTH : STAIR_HALF_WIDTH) - 0.42;
+    if (wasOnStairs || Math.abs(cz - STAIR_Z) < railHalfW + 0.45) {
+      cz = THREE.MathUtils.clamp(cz, STAIR_Z - railHalfW, STAIR_Z + railHalfW);
+    }
+  }
+
+  // Wooden Lakeside Pier over the water vs. walkable eastern pebble shoreline
+  const shoreX = getAlpineLakeShoreX(cz);
+  const pierHalfW = cx <= PIER_TERRACE_START_X ? PIER_TERRACE_HALF_WIDTH - 0.45 : PIER_HALF_WIDTH - 0.38;
+  const wasOutOnPier =
+    prevX !== undefined &&
+    prevZ !== undefined &&
+    prevX < getAlpineLakeShoreX(prevZ) + 0.9 &&
+    Math.abs(prevZ - STAIR_Z) <= PIER_TERRACE_HALF_WIDTH;
+
+  if (cx <= PIER_START_X && (wasOutOnPier || Math.abs(cz - STAIR_Z) <= pierHalfW + 0.35)) {
+    if (wasOutOnPier || cx < shoreX + 0.9) {
+      // Keep safely on the wooden pier deck planks when extended over the lake
+      cz = THREE.MathUtils.clamp(cz, STAIR_Z - pierHalfW, STAIR_Z + pierHalfW);
+      cx = Math.max(cx, PIER_END_X + 0.65);
+    }
+  } else if (cx < shoreX + 0.9) {
+    // Stop cleanly right at the shallow pebbly alpine water's edge
+    cx = shoreX + 0.9;
+  }
+
   return [cx, cz];
 }
 
 function getStandingHeight(x: number, z: number): number {
+  const woodY = getWoodStructureHeight(x, z);
   const terrainY = getTerrainMeshHeight(x, z);
+  if (woodY !== null) {
+    return Math.max(woodY, terrainY) + EYE_HEIGHT;
+  }
   if (isInsidePond(x, z, 0.5)) {
     return Math.max(terrainY, POND_WATER_Y - 0.12) + EYE_HEIGHT;
   }
@@ -324,7 +412,9 @@ const FirstPersonRig = ({
           const speed = movement.sprint ? SPRINT_SPEED : WALK_SPEED;
           const [nx, nz] = clampPlayerXZ(
             posXRef.current + _moveDelta.x * speed * dt,
-            posZRef.current + _moveDelta.z * speed * dt
+            posZRef.current + _moveDelta.z * speed * dt,
+            posXRef.current,
+            posZRef.current
           );
           posXRef.current = nx;
           posZRef.current = nz;
@@ -354,7 +444,12 @@ const FirstPersonRig = ({
         lastStepCycleRef.current = stepCycle;
         if (onFootstep) {
           const surface: FootstepSurface =
-            getDistanceToFootpath(posXRef.current, posZRef.current) < 2.15 ? 'path' : 'grass';
+            getWoodStructureHeight(posXRef.current, posZRef.current) !== null
+              ? 'wood'
+              : getDistanceToFootpath(posXRef.current, posZRef.current) < 2.15 ||
+                posXRef.current < getAlpineLakeShoreX(posZRef.current) + 18
+              ? 'path'
+              : 'grass';
           onFootstep(movement.sprint, surface);
         }
       }
@@ -393,10 +488,10 @@ const FirstPersonRig = ({
       }
     }
 
-    // Focus point slightly ahead of the player so grasshoppers & streamed grass stay richly populated in view
+    // Focus point slightly ahead of the player so grasshoppers, streamed grass, & shadows stay active all the way to the pier
     const fwdX = -Math.sin(yawRef.current);
     const fwdZ = -Math.cos(yawRef.current);
-    const focusX = THREE.MathUtils.clamp(posXRef.current + fwdX * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
+    const focusX = THREE.MathUtils.clamp(posXRef.current + fwdX * 8, PIER_END_X - 10, WORLD_WALK_BOUND);
     const focusZ = THREE.MathUtils.clamp(posZRef.current + fwdZ * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
     playerFocusRef.current.set(focusX, getTerrainMeshHeight(focusX, focusZ), focusZ);
     playerPosRef.current.set(posXRef.current, currentYRef.current - EYE_HEIGHT, posZRef.current);
@@ -513,8 +608,15 @@ export default function App() {
   const [analyzeModel, setAnalyzeModel] = useState<AnalyzeModelId>('lubber');
   const [analyzeVariant, setAnalyzeVariant] = useState(0);
   const analyzeControlsRef = useRef<any>(null);
-  const startAtPond = urlParams?.get('goto') === 'pond';
-  const initialPose: PlayerPose = startAtPond ? POND_OVERLOOK_POSE : CLEARING_POSE;
+  const gotoParam = urlParams?.get('goto');
+  const initialPose: PlayerPose =
+    gotoParam === 'pond'
+      ? POND_OVERLOOK_POSE
+      : gotoParam === 'lake'
+      ? LAKE_STAIRS_OVERLOOK_POSE
+      : gotoParam === 'lakeshore'
+      ? LAKE_PIER_POSE
+      : CLEARING_POSE;
   const savedPoseRef = useRef<PlayerPose>({ ...initialPose });
   const initialStandingY = getStandingHeight(initialPose.x, initialPose.z);
   const [navStatus, setNavStatus] = useState<NavStatus>({
@@ -645,6 +747,11 @@ export default function App() {
   const handleVisitPond = () => {
     fovTargetRef.current = DEFAULT_FOV;
     glideGoalRef.current = { ...POND_OVERLOOK_POSE };
+  };
+
+  const handleVisitLake = () => {
+    fovTargetRef.current = DEFAULT_FOV;
+    glideGoalRef.current = { ...LAKE_STAIRS_OVERLOOK_POSE };
   };
 
   // Sync Escape key exit while in Analyze mode
@@ -968,7 +1075,7 @@ export default function App() {
                 position={[initialPose.x, initialStandingY, initialPose.z]}
                 fov={DEFAULT_FOV}
                 near={0.15}
-                far={1400}
+                far={2400}
               />
             </>
           ) : (
@@ -990,6 +1097,10 @@ export default function App() {
                 timeOfDay={timeOfDay}
               />
               <MeadowLandmarks
+                timeOfDay={timeOfDay}
+                paused={analyzeMode}
+              />
+              <AlpineLakeWorld
                 timeOfDay={timeOfDay}
                 paused={analyzeMode}
               />
@@ -1202,6 +1313,7 @@ export default function App() {
         {(() => {
           const distFromClearing = Math.hypot(navStatus.x, navStatus.z);
           const distFromPond = Math.hypot(navStatus.x - POND_CENTER.x, navStatus.z - POND_CENTER.z);
+          const distFromLake = Math.hypot(navStatus.x - (-298), navStatus.z - STAIR_Z);
           const headingDeg = (navStatus.headingRad * 180) / Math.PI;
           const normDeg = ((headingDeg % 360) + 360) % 360;
           const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -1211,11 +1323,15 @@ export default function App() {
           let areaLabel = 'Meadow Hills';
           if (distFromClearing < 34) {
             areaLabel = 'Clearing';
+          } else if (navStatus.x < -294) {
+            areaLabel = 'Alpine Lake';
+          } else if (navStatus.x < -246 && Math.abs(navStatus.z - STAIR_Z) < 18) {
+            areaLabel = 'Lake Stairs';
           } else if (distFromPond < 36) {
             areaLabel = 'Valley Pond';
           } else {
             for (const lm of LANDMARK_LOCATIONS) {
-              if (lm.id === 'clearing' || lm.id === 'pond') continue;
+              if (lm.id === 'clearing' || lm.id === 'pond' || lm.id === 'lake') continue;
               if (Math.hypot(navStatus.x - lm.x, navStatus.z - lm.z) < 38) {
                 areaLabel = lm.label;
                 break;
@@ -1225,12 +1341,13 @@ export default function App() {
 
           const showBackToClearing = distFromClearing > 36;
           const showVisitPond = distFromPond > 34;
+          const showVisitLake = distFromLake > 58;
 
           return (
             <div className="absolute top-4 right-4 sm:top-6 sm:right-6 pointer-events-auto flex flex-col items-end gap-1.5">
               <div
                 className="bg-white/80 backdrop-blur-md px-2.5 py-2 rounded-2xl shadow-xl border border-white/50 flex items-center gap-2.5"
-                title="Compass rose with landmark indicators (Lime: Clearing, Blue: Valley Pond, Amber: West Ridge)"
+                title="Compass rose with landmark indicators (Lime: Clearing, Sky: Valley Pond, Amber: West Ridge, Royal Blue: Alpine Lake)"
               >
                 {/* Live Rotating Compass Dial */}
                 <div className="relative w-9 h-9 rounded-full bg-slate-100/90 border border-slate-200/90 flex items-center justify-center shrink-0">
@@ -1295,7 +1412,17 @@ export default function App() {
               </div>
 
               {/* Contextual Landmark Exploration Chips */}
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap justify-end items-center gap-1.5">
+                {showVisitLake && (
+                  <button
+                    onClick={handleVisitLake}
+                    className="flex items-center gap-1.5 bg-white/80 hover:bg-indigo-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-indigo-200/80 text-indigo-700 transition-all text-[9px] font-bold uppercase tracking-wider"
+                    title="Glide to the wooden stairs overlooking the Alpine Lake"
+                  >
+                    <Mountain size={11} />
+                    <span>Alpine Lake</span>
+                  </button>
+                )}
                 {showVisitPond && (
                   <button
                     onClick={handleVisitPond}

@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { createTextureFromCanvas, IS_MOBILE_DEVICE } from '../utils/device';
-import { isInsidePond, getDistanceToFootpath } from './terrainUtils';
+import {
+  isInsidePond,
+  getDistanceToFootpath,
+  isInsideAlpineLake,
+  isOnWoodStructure,
+} from './terrainUtils';
 
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -788,7 +793,7 @@ export function applyMeadowWind(
  * of the terrain map and layering subtle aperiodic world-space meadow color drifts.
  */
 export function applyAntiTileTerrain(material: THREE.MeshStandardMaterial): void {
-  material.customProgramCacheKey = () => 'meadow-terrain-antitile-v1';
+  material.customProgramCacheKey = () => 'meadow-terrain-antitile-v2';
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -837,6 +842,26 @@ export function applyAntiTileTerrain(material: THREE.MeshStandardMaterial): void
           vec3 macroTint = mix(lushTint, warmTint, smoothstep(0.2, 0.8, m1));
           macroTint = mix(macroTint, earthTint, smoothstep(0.62, 0.92, m2) * 0.45);
           sampledDiffuseColor.rgb *= macroTint;
+
+          // Transition grass smoothly into mottled alpine river pebbles & wet shoreline cobbles at the Alpine Lake beach
+          float lakeDz = vTerrainWorldPos.z + 40.0;
+          float shoreApproxX = -314.0 + min(26.0, (lakeDz * lakeDz) / 360.0)
+            + sin(vTerrainWorldPos.z * 0.045 + 0.6) * 3.8
+            + cos(vTerrainWorldPos.z * 0.095 - 0.4) * 1.9;
+          float distFromShore = vTerrainWorldPos.x - shoreApproxX;
+          float shoreValleyMask = 1.0 - smoothstep(118.0, 165.0, abs(lakeDz));
+          float beachMask = (1.0 - smoothstep(10.5, 19.5, distFromShore)) * shoreValleyMask;
+          if (beachMask > 0.001) {
+            vec2 gp = vTerrainWorldPos.xz;
+            float p1 = sin(gp.x * 2.9 + cos(gp.y * 2.4) * 1.6) * cos(gp.y * 3.1 - sin(gp.x * 2.2) * 1.4);
+            float p2 = sin(gp.x * 7.4 - gp.y * 6.8 + 1.1) * cos(gp.x * 6.1 + gp.y * 7.9);
+            float grain = clamp(0.5 + 0.28 * p1 + 0.22 * p2, 0.0, 1.0);
+            vec3 dryPebble = mix(vec3(0.49, 0.48, 0.45), vec3(0.68, 0.65, 0.59), grain);
+            vec3 wetStone = mix(vec3(0.24, 0.26, 0.27), vec3(0.37, 0.38, 0.36), grain);
+            float wetZone = 1.0 - smoothstep(0.5, 4.5, distFromShore);
+            vec3 beachCol = mix(dryPebble, wetStone, wetZone);
+            sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, beachCol, beachMask * 0.95);
+          }
 
           diffuseColor *= sampledDiffuseColor;
         #endif`
@@ -1481,6 +1506,8 @@ export function generateMeadowTrees(
     if (Math.abs(x) > 282 || Math.abs(z) > 282) return false;
     if (Math.hypot(x, z) < 35) return false;
     if (isInsidePond(x, z, 4.5)) return false;
+    if (isInsideAlpineLake(x, z, 18.0)) return false;
+    if (isOnWoodStructure(x, z, 5.5)) return false;
     if (getDistanceToFootpath(x, z) < 4.6) return false;
     for (let i = 0; i < shadeSpots.length; i++) {
       const s = shadeSpots[i];
