@@ -26,9 +26,8 @@ export const LANDMARK_LOCATIONS: LandmarkPoint[] = [
   { id: 'eastRise', label: 'East Rise', x: 108, z: 18, color: '#10b981' },
 ];
 
-// Winding countryside dirt footpath running from the East Rise, past the Clearing edge,
-// down to the Valley Pond overlook, and up over the West Ridge
-export const FOOTPATH_CONTROL_POINTS: [number, number][] = [
+// Core winding countryside dirt footpath through East Rise, Clearing, Valley Pond overlook, and West Ridge
+export const FOOTPATH_CORE_POINTS: [number, number][] = [
   [148, -22],
   [108, 18],
   [66, 36],
@@ -44,7 +43,17 @@ export const FOOTPATH_CONTROL_POINTS: [number, number][] = [
   [-192, -88],
 ];
 
-// Pre-sampled dense polyline for fast O(N) footpath distance queries (trees, grasshoppers)
+// Full winding footpath extending smoothly all the way to the east and west playable map borders (±WORLD_WALK_BOUND)
+export const FOOTPATH_CONTROL_POINTS: [number, number][] = [
+  [WORLD_WALK_BOUND + 4, -56],
+  [230, -64],
+  [192, -52],
+  ...FOOTPATH_CORE_POINTS,
+  [-228, -60],
+  [-(WORLD_WALK_BOUND + 4), -40],
+];
+
+// Pre-sampled dense polyline for fast O(N) footpath distance queries (trees, grasshoppers, footsteps)
 const FOOTPATH_SAMPLES: [number, number][] = (() => {
   const curve = new THREE.CatmullRomCurve3(
     FOOTPATH_CONTROL_POINTS.map(([x, z]) => new THREE.Vector3(x, 0, z)),
@@ -52,7 +61,7 @@ const FOOTPATH_SAMPLES: [number, number][] = (() => {
     'catmullrom',
     0.5
   );
-  const pts = curve.getSpacedPoints(180);
+  const pts = curve.getSpacedPoints(280);
   return pts.map((p) => [p.x, p.z] as [number, number]);
 })();
 
