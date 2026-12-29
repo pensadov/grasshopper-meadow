@@ -3,7 +3,7 @@ import { IS_MOBILE_DEVICE } from '../utils/device';
 
 export const WORLD_WALK_BOUND = 260;
 export const WORLD_TERRAIN_SIZE = 760;
-export const TERRAIN_SEGMENTS = IS_MOBILE_DEVICE ? 72 : 160;
+export const TERRAIN_SEGMENTS = IS_MOBILE_DEVICE ? 104 : 160;
 
 export const POND_CENTER = { x: -72, z: -92 };
 export const POND_WATER_Y = 0.65;
@@ -453,15 +453,15 @@ export function getTerrainHeight(x: number, z: number): number {
         (1 - stairZInfluence);
       let lakesideY = THREE.MathUtils.lerp(overlookTargetY, STAIR_BOTTOM_Y, smoothDrop) + sideNoise;
 
-      // Directly beneath the wooden stair flights, carve a clean bed slightly below the stringers
-      // while meeting flush at the top entry deck and bottom beach deck
-      if (absLakeDz < 9.0 && x >= STAIR_BOTTOM_DECK_END_X - 4 && x <= STAIR_TOP_DECK_START_X + 6) {
-        const corridorMask = 1 - THREE.MathUtils.smoothstep(absLakeDz, 3.6, 9.0);
+      // Directly beneath the wooden stair flights & landings, carve a wide, clean bed below the stringers
+      // so coarse mobile terrain triangles never poke through steps while keeping top & bottom aprons flush
+      if (absLakeDz < 19.5 && x >= STAIR_BOTTOM_DECK_END_X - 8 && x <= STAIR_TOP_DECK_START_X + 8) {
+        const corridorMask = 1 - THREE.MathUtils.smoothstep(absLakeDz, 10.5, 19.5);
         const stairY = getStairCenterlineSlopeY(x);
         const midDropClearance =
-          THREE.MathUtils.smoothstep(STAIR_TOP_DECK_END_X - x, -0.5, 3.5) *
-          (1 - THREE.MathUtils.smoothstep(STAIR_BOTTOM_DECK_START_X - x, 0.2, 4.0));
-        const bedY = stairY - 0.72 * midDropClearance - 0.07;
+          THREE.MathUtils.smoothstep(STAIR_TOP_DECK_START_X - x, 0.2, 5.2) *
+          (1 - THREE.MathUtils.smoothstep(STAIR_BOTTOM_DECK_END_X + 0.8 - x, -2.5, 3.2));
+        const bedY = stairY - 1.28 * midDropClearance - 0.14;
         lakesideY = THREE.MathUtils.lerp(lakesideY, bedY, corridorMask);
       }
 
