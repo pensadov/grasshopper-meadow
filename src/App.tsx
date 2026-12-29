@@ -13,6 +13,15 @@ import { MeadowRealistic } from './components/Meadow_realistic';
 import { MeadowWildlife } from './components/MeadowWildlife';
 import { MeadowLandmarks } from './components/MeadowLandmarks';
 import { AlpineLakeWorld } from './components/AlpineLakeWorld';
+import {
+  AlpineLakeCanoe,
+  CanoeState,
+  DEFAULT_MOORED_CANOE,
+  CANOE_EYE_HEIGHT_ABOVE_WATER,
+  CANOE_SEAT_LOCAL_Z,
+  getAlpineLakeWaveOffset,
+  clampCanoeXZ,
+} from './components/AlpineLakeCanoe';
 import { DarkForestWaterfallWorld } from './components/DarkForestWaterfallWorld';
 import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/AnalyzeMode';
 import {
@@ -39,6 +48,7 @@ import {
   PIER_END_X,
   PIER_HALF_WIDTH,
   PIER_TERRACE_HALF_WIDTH,
+  ALPINE_LAKE_WATER_Y,
   ALPINE_LAKE_PLAYABLE_MIN_Z,
   ALPINE_LAKE_PLAYABLE_MAX_Z,
   getAlpineLakeShoreX,
@@ -67,6 +77,13 @@ import {
 const EYE_HEIGHT = 2.15;
 const WALK_SPEED = 11.5;
 const SPRINT_SPEED = 20.5;
+const CANOE_CRUISE_SPEED = 14.0;
+const CANOE_SPRINT_SPEED = 22.0;
+const CANOE_REVERSE_SPEED = 7.5;
+const CANOE_TURN_SPEED = 1.55;
+const CANOE_GAZE_STEER_RATE = 1.85;
+const CANOE_LAUNCH_COOLDOWN = 1.0;
+const CANOE_REBOARD_COOLDOWN = 1.0;
 const MIN_FOV = 20;
 const MAX_FOV = 64;
 const DEFAULT_FOV = 56;
@@ -125,6 +142,28 @@ const LAKE_PIER_POSE: PlayerPose = {
   z: STAIR_Z,
   yaw: Math.PI * 0.5,
   pitch: 0.04,
+};
+
+// Standing on the Alpine Lake pebble beach right at the water's edge
+const LAKE_BEACH_POSE: PlayerPose = {
+  x: getAlpineLakeShoreX(-24) + 1.4,
+  z: -24,
+  yaw: Math.PI * 0.5,
+  pitch: -0.02,
+};
+
+// Seated in the cedar canoe gliding out across the heart of Alpine Lake toward the glacial fjord peaks
+const LAKE_CANOE_START = {
+  x: -418,
+  z: -32,
+  yaw: Math.PI * 0.53,
+};
+
+const LAKE_CANOE_POSE: PlayerPose = {
+  x: LAKE_CANOE_START.x + Math.sin(LAKE_CANOE_START.yaw) * CANOE_SEAT_LOCAL_Z,
+  z: LAKE_CANOE_START.z + Math.cos(LAKE_CANOE_START.yaw) * CANOE_SEAT_LOCAL_Z,
+  yaw: LAKE_CANOE_START.yaw,
+  pitch: -0.03,
 };
 
 // Right on the eastern dirt footpath gazing into the looming shadowed Dark Forest entrance
@@ -291,7 +330,7 @@ type MovementState = {
   sprint: boolean;
 };
 
-// Grounded first-person walking camera bound to the meadow floor
+// Grounded first-person walking camera + seamless automatic Alpine Lake canoeing
 const FirstPersonRig = ({
   fovTargetRef,
   glideGoalRef,
@@ -300,8 +339,12 @@ const FirstPersonRig = ({
   playerFocusRef,
   playerPosRef,
   playerMoveDirRef,
+  canoeStateRef,
   onNavUpdate,
+  onCanoeChange,
   onFootstep,
+  onPaddleStroke,
+  onCanoeSplash,
 }: {
   fovTargetRef: React.MutableRefObject<number | null>;
   glideGoalRef: React.MutableRefObject<CameraGlideGoal | null>;
@@ -310,13 +353,21 @@ const FirstPersonRig = ({
   playerFocusRef: React.MutableRefObject<THREE.Vector3>;
   playerPosRef: React.MutableRefObject<THREE.Vector3>;
   playerMoveDirRef: React.MutableRefObject<THREE.Vector3>;
+  canoeStateRef: React.MutableRefObject<CanoeState>;
   onNavUpdate: (nav: NavStatus) => void;
+  onCanoeChange: (occupied: boolean) => void;
   onFootstep?: (isSprint: boolean, surface: FootstepSurface) => void;
+  onPaddleStroke?: (isSprint: boolean, side: number) => void;
+  onCanoeSplash?: (boarding: boolean) => void;
 }) => {
   const { camera, gl } = useThree();
   const posXRef = useRef(savedPoseRef.current.x);
   const posZRef = useRef(savedPoseRef.current.z);
-  const currentYRef = useRef(getStandingHeight(savedPoseRef.current.x, savedPoseRef.current.z));
+  const currentYRef = useRef(
+    canoeStateRef.current.occupied
+      ? ALPINE_LAKE_WATER_Y + CANOE_EYE_HEIGHT_ABOVE_WATER - 0.032
+      : getStandingHeight(savedPoseRef.current.x, savedPoseRef.current.z)
+  );
   const yawRef = useRef(savedPoseRef.current.yaw);
   const pitchRef = useRef(savedPoseRef.current.pitch);
   const targetYawRef = useRef(savedPoseRef.current.yaw);
@@ -325,6 +376,13 @@ const FirstPersonRig = ({
   const walkBobRef = useRef(0);
   const wasWalkingRef = useRef(false);
   const lastStepCycleRef = useRef(0);
+  const waterPushTimeRef = useRef(0);
+  const dockPushTimeRef = useRef(0);
+  const reboardCooldownRef = useRef(0);
+  const disembarkCooldownRef = useRef(0);
+  const seatTransitionRef = useRef(0);
+  const prevPaddleSinRef = useRef(0);
+  const straightStrokesOnSideRef = useRef(0);
   const isDraggingRef = useRef(false);
   const lastPointerRef = useRef({ x: 0, y: 0, id: -1 });
   const lastNavSyncRef = useRef(0);
@@ -343,13 +401,15 @@ const FirstPersonRig = ({
     pitchRef.current = pose.pitch;
     targetYawRef.current = pose.yaw;
     targetPitchRef.current = pose.pitch;
-    const eyeY = getStandingHeight(pose.x, pose.z);
+    const eyeY = canoeStateRef.current.occupied
+      ? ALPINE_LAKE_WATER_Y + CANOE_EYE_HEIGHT_ABOVE_WATER - 0.032
+      : getStandingHeight(pose.x, pose.z);
     currentYRef.current = eyeY;
 
     camera.rotation.order = 'YXZ';
     camera.position.set(pose.x, eyeY, pose.z);
     camera.rotation.set(pose.pitch, pose.yaw, 0);
-  }, [camera, savedPoseRef]);
+  }, [camera, savedPoseRef, canoeStateRef]);
 
   // Smooth click-and-drag / touch-drag look + scroll wheel optical FOV zoom
   useEffect(() => {
@@ -420,11 +480,24 @@ const FirstPersonRig = ({
     if (gl.xr.isPresenting) return;
     const dt = Math.min(delta, 0.1);
     const now = state.clock.getElapsedTime();
+    const cs = canoeStateRef.current;
+
+    reboardCooldownRef.current = Math.max(0, reboardCooldownRef.current - dt);
+    disembarkCooldownRef.current = Math.max(0, disembarkCooldownRef.current - dt);
 
     let isWalking = false;
 
-    // 1. Grounded Landmark / Reset smooth glide (always stays bound to terrain height)
+    // 1. Grounded Landmark / Reset smooth glide (automatically leaves canoe if active)
     if (glideGoalRef.current) {
+      if (cs.occupied) {
+        cs.occupied = false;
+        cs.speed = 0;
+        cs.turnRate = 0;
+        cs.paddleEffort = 0;
+        reboardCooldownRef.current = CANOE_REBOARD_COOLDOWN;
+        onCanoeChange(false);
+      }
+
       const goal = glideGoalRef.current;
       const glideAlpha = 1 - Math.exp(-4.2 * dt);
       posXRef.current = THREE.MathUtils.lerp(posXRef.current, goal.x, glideAlpha);
@@ -447,8 +520,188 @@ const FirstPersonRig = ({
         targetPitchRef.current = goal.pitch;
         glideGoalRef.current = null;
       }
+    } else if (cs.occupied) {
+      // 2A. Seated in Alpine Lake Cedar Canoe: smooth paddling, steering & auto-docking
+      const steerInput =
+        (movement.left || movement.rotateLeft ? 1 : 0) -
+        (movement.right || movement.rotateRight ? 1 : 0);
+      const throttleInput = (movement.forward ? 1 : 0) - (movement.backward ? 1 : 0);
+
+      if (steerInput !== 0) {
+        const targetTurnRate = steerInput * CANOE_TURN_SPEED;
+        cs.turnRate = THREE.MathUtils.lerp(cs.turnRate, targetTurnRate, 1 - Math.exp(-7.5 * dt));
+        const dYaw = cs.turnRate * dt;
+        cs.yaw += dYaw;
+        targetYawRef.current += dYaw;
+        yawRef.current += dYaw;
+      } else if (throttleInput > 0) {
+        // Gentle gaze-guided steering when holding Forward without explicit A/D turn keys
+        const gazeDiff = Math.atan2(
+          Math.sin(yawRef.current - cs.yaw),
+          Math.cos(yawRef.current - cs.yaw)
+        );
+        const targetTurnRate = THREE.MathUtils.clamp(
+          gazeDiff * 2.15,
+          -CANOE_GAZE_STEER_RATE,
+          CANOE_GAZE_STEER_RATE
+        );
+        cs.turnRate = THREE.MathUtils.lerp(cs.turnRate, targetTurnRate, 1 - Math.exp(-6.2 * dt));
+        cs.yaw += cs.turnRate * dt;
+      } else {
+        cs.turnRate = THREE.MathUtils.lerp(cs.turnRate, 0, 1 - Math.exp(-5.0 * dt));
+        cs.yaw += cs.turnRate * dt;
+      }
+
+      const targetSpeed =
+        throttleInput > 0
+          ? movement.sprint
+            ? CANOE_SPRINT_SPEED
+            : CANOE_CRUISE_SPEED
+          : throttleInput < 0
+          ? -CANOE_REVERSE_SPEED
+          : 0;
+      const accel = throttleInput !== 0 ? 3.8 : 1.85;
+      cs.speed = THREE.MathUtils.lerp(cs.speed, targetSpeed, 1 - Math.exp(-accel * dt));
+      if (throttleInput === 0 && Math.abs(cs.speed) < 0.03) {
+        cs.speed = 0;
+      }
+
+      // Rhythmic beaver-tail paddle animation & water stroke audio sync
+      const isPaddling = throttleInput !== 0 || steerInput !== 0;
+      cs.paddleEffort = THREE.MathUtils.lerp(
+        cs.paddleEffort,
+        isPaddling ? 1.0 : 0.0,
+        1 - Math.exp(-7.5 * dt)
+      );
+      if (steerInput > 0) {
+        cs.paddleSide = 1; // Dip starboard to sweep bow left
+        straightStrokesOnSideRef.current = 0;
+      } else if (steerInput < 0) {
+        cs.paddleSide = -1; // Dip port to sweep bow right
+        straightStrokesOnSideRef.current = 0;
+      }
+
+      if (isPaddling) {
+        const strokeRate = movement.sprint ? 5.6 : 4.2;
+        const dirSign = throttleInput < 0 ? -0.85 : 1.0;
+        cs.paddlePhase += dt * strokeRate * dirSign;
+        const curSin = Math.sin(cs.paddlePhase);
+        if (prevPaddleSinRef.current <= 0.28 && curSin > 0.28) {
+          onPaddleStroke?.(movement.sprint, cs.paddleSide);
+          if (steerInput === 0) {
+            straightStrokesOnSideRef.current += 1;
+            if (straightStrokesOnSideRef.current >= 3) {
+              cs.paddleSide = -cs.paddleSide;
+              straightStrokesOnSideRef.current = 0;
+            }
+          }
+        }
+        prevPaddleSinRef.current = curSin;
+      } else {
+        prevPaddleSinRef.current = Math.sin(cs.paddlePhase);
+      }
+
+      const bowX = -Math.sin(cs.yaw);
+      const bowZ = -Math.cos(cs.yaw);
+      playerMoveDirRef.current.set(bowX, 0, bowZ);
+
+      const rawCanoeX = cs.x + bowX * cs.speed * dt;
+      const rawCanoeZ = cs.z + bowZ * cs.speed * dt;
+      const clamped = clampCanoeXZ(rawCanoeX, rawCanoeZ, cs.x, cs.z);
+      cs.x = clamped.x;
+      cs.z = clamped.z;
+
+      if (clamped.hitMountain) {
+        cs.speed *= Math.exp(-3.2 * dt);
+      }
+
+      // Automatic disembarking when gliding/steering into the wooden pier OR eastern pebble beach
+      if (disembarkCooldownRef.current <= 0) {
+        const intentSign = throttleInput !== 0 ? throttleInput : Math.abs(cs.speed) > 0.85 ? Math.sign(cs.speed) : 0;
+        const intentX = bowX * intentSign;
+        const intentZ = bowZ * intentSign;
+        const lookX = -Math.sin(yawRef.current) * (throttleInput !== 0 ? throttleInput : 0);
+        const lookZ = -Math.cos(yawRef.current) * (throttleInput !== 0 ? throttleInput : 0);
+
+        const pushingPier =
+          clamped.hitPier &&
+          clamped.pierSide !== null &&
+          ((clamped.pierSide === 'west' && (intentX > 0.12 || lookX > 0.22)) ||
+            (clamped.pierSide === 'south' && (intentZ < -0.12 || lookZ < -0.22)) ||
+            (clamped.pierSide === 'north' && (intentZ > 0.12 || lookZ > 0.22)));
+
+        const pushingEastShore =
+          clamped.hitEastShore && (intentX > 0.18 || lookX > 0.25);
+
+        if (pushingPier && clamped.pierSide) {
+          dockPushTimeRef.current += dt;
+          if (dockPushTimeRef.current >= 0.12) {
+            let landX = PIER_END_X + 1.8;
+            let landZ = STAIR_Z;
+            if (clamped.pierSide === 'west') {
+              landX = PIER_END_X + 1.85;
+              landZ = THREE.MathUtils.clamp(
+                cs.z,
+                STAIR_Z - (PIER_TERRACE_HALF_WIDTH - 0.85),
+                STAIR_Z + (PIER_TERRACE_HALF_WIDTH - 0.85)
+              );
+              const parkSide = cs.z >= STAIR_Z ? 1 : -1;
+              cs.x = PIER_END_X + 2.4;
+              cs.z = STAIR_Z + parkSide * (PIER_TERRACE_HALF_WIDTH + 1.38);
+              cs.yaw = Math.PI * (parkSide > 0 ? 0.54 : 0.46);
+            } else {
+              const sideSign = clamped.pierSide === 'south' ? 1 : -1;
+              landX = THREE.MathUtils.clamp(cs.x, PIER_END_X + 1.4, PIER_START_X - 1.0);
+              const deckHalfW =
+                landX <= PIER_TERRACE_START_X ? PIER_TERRACE_HALF_WIDTH : PIER_HALF_WIDTH;
+              landZ = STAIR_Z + sideSign * Math.max(0.25, deckHalfW - 0.95);
+              const parkZ = STAIR_Z + sideSign * (deckHalfW + 1.36);
+              cs.x = Math.min(landX, getAlpineLakeShoreX(parkZ) - 2.05);
+              cs.z = parkZ;
+              cs.yaw = Math.PI * (sideSign > 0 ? 0.54 : 0.46);
+            }
+            cs.occupied = false;
+            cs.speed = 0;
+            cs.turnRate = 0;
+            cs.paddleEffort = 0;
+            posXRef.current = landX;
+            posZRef.current = landZ;
+            reboardCooldownRef.current = CANOE_REBOARD_COOLDOWN;
+            waterPushTimeRef.current = 0;
+            dockPushTimeRef.current = 0;
+            onCanoeChange(false);
+            onCanoeSplash?.(false);
+          }
+        } else if (pushingEastShore) {
+          dockPushTimeRef.current += dt;
+          if (dockPushTimeRef.current >= 0.14) {
+            const landZ = THREE.MathUtils.clamp(
+              cs.z,
+              ALPINE_LAKE_PLAYABLE_MIN_Z + 1.5,
+              ALPINE_LAKE_PLAYABLE_MAX_Z - 1.5
+            );
+            const shoreX = getAlpineLakeShoreX(landZ);
+            const landX = shoreX + 2.15;
+            cs.x = shoreX - 1.85;
+            cs.z = landZ;
+            cs.occupied = false;
+            cs.speed = 0;
+            cs.turnRate = 0;
+            cs.paddleEffort = 0;
+            posXRef.current = landX;
+            posZRef.current = landZ;
+            reboardCooldownRef.current = CANOE_REBOARD_COOLDOWN;
+            waterPushTimeRef.current = 0;
+            dockPushTimeRef.current = 0;
+            onCanoeChange(false);
+            onCanoeSplash?.(false);
+          }
+        } else {
+          dockPushTimeRef.current = 0;
+        }
+      }
     } else {
-      // 2. First-Person Arrow/Keyboard Turning
+      // 2B. First-Person Arrow/Keyboard Turning (On Foot)
       if (movement.rotateLeft || movement.rotateRight) {
         const turnSpeed = 1.9 * dt;
         if (movement.rotateLeft) targetYawRef.current += turnSpeed;
@@ -472,16 +725,105 @@ const FirstPersonRig = ({
           _moveDelta.normalize();
           playerMoveDirRef.current.copy(_moveDelta);
           const speed = movement.sprint ? SPRINT_SPEED : WALK_SPEED;
+          const rawNextX = posXRef.current + _moveDelta.x * speed * dt;
+          const rawNextZ = posZRef.current + _moveDelta.z * speed * dt;
           const [nx, nz] = clampPlayerXZ(
-            posXRef.current + _moveDelta.x * speed * dt,
-            posZRef.current + _moveDelta.z * speed * dt,
+            rawNextX,
+            rawNextZ,
             posXRef.current,
             posZRef.current
           );
           posXRef.current = nx;
           posZRef.current = nz;
           isWalking = true;
+
+          // Automatic Canoe Boarding at the Alpine Lake pier edges OR pebble beach water's edge
+          if (reboardCooldownRef.current <= 0 && nx < -280) {
+            const shoreX = getAlpineLakeShoreX(nz);
+            const onWood = getWoodStructureHeight(nx, nz) !== null;
+            let pierEdge: 'west' | 'south' | 'north' | null = null;
+            let shoreEdge = false;
+
+            if (onWood && nx <= PIER_START_X && nx < shoreX + 2.0) {
+              const pierHalfW =
+                nx <= PIER_TERRACE_START_X
+                  ? PIER_TERRACE_HALF_WIDTH - 0.45
+                  : PIER_HALF_WIDTH - 0.38;
+              if (rawNextX < PIER_END_X + 0.65 && _moveDelta.x < -0.22) {
+                pierEdge = 'west';
+              } else if (nx < shoreX - 0.45 && rawNextZ > STAIR_Z + pierHalfW && _moveDelta.z > 0.22) {
+                pierEdge = 'south';
+              } else if (nx < shoreX - 0.45 && rawNextZ < STAIR_Z - pierHalfW && _moveDelta.z < -0.22) {
+                pierEdge = 'north';
+              }
+            } else if (
+              !onWood &&
+              nz >= ALPINE_LAKE_PLAYABLE_MIN_Z &&
+              nz <= ALPINE_LAKE_PLAYABLE_MAX_Z &&
+              rawNextX < shoreX + 0.9 &&
+              _moveDelta.x < -0.22
+            ) {
+              shoreEdge = true;
+            }
+
+            if (pierEdge || shoreEdge) {
+              waterPushTimeRef.current += dt;
+              const distToCanoe = Math.hypot(nx - cs.x, nz - cs.z);
+              const boardThreshold = distToCanoe < 6.0 ? 0.07 : 0.22;
+
+              if (waterPushTimeRef.current >= boardThreshold) {
+                if (distToCanoe <= 3.6 && pierEdge !== 'west') {
+                  // Step directly into the canoe moored right here
+                  const safe = clampCanoeXZ(cs.x, cs.z);
+                  cs.x = safe.x;
+                  cs.z = safe.z;
+                  if (-Math.sin(cs.yaw) > -0.1) {
+                    cs.yaw = Math.PI * 0.5;
+                  }
+                } else if (pierEdge === 'west') {
+                  cs.x = PIER_END_X - 2.35;
+                  cs.z = nz;
+                  cs.yaw = Math.PI * 0.5;
+                } else if (pierEdge === 'south' || pierEdge === 'north') {
+                  const sideSign = pierEdge === 'south' ? 1 : -1;
+                  const deckHalfW =
+                    nx <= PIER_TERRACE_START_X ? PIER_TERRACE_HALF_WIDTH : PIER_HALF_WIDTH;
+                  const launchZ = STAIR_Z + sideSign * (deckHalfW + 1.55);
+                  cs.x = Math.min(nx, getAlpineLakeShoreX(launchZ) - 2.2);
+                  cs.z = launchZ;
+                  cs.yaw = Math.PI * (sideSign > 0 ? 0.56 : 0.44);
+                } else {
+                  cs.x = shoreX - 2.35;
+                  cs.z = nz;
+                  cs.yaw = Math.PI * 0.5;
+                }
+
+                const launchSafe = clampCanoeXZ(cs.x, cs.z);
+                cs.x = launchSafe.x;
+                cs.z = launchSafe.z;
+                cs.occupied = true;
+                cs.speed = 3.2;
+                cs.turnRate = 0;
+                cs.paddleEffort = 0.45;
+                disembarkCooldownRef.current = CANOE_LAUNCH_COOLDOWN;
+                waterPushTimeRef.current = 0;
+                dockPushTimeRef.current = 0;
+                seatTransitionRef.current = 0.42;
+                targetYawRef.current = cs.yaw;
+                targetPitchRef.current = THREE.MathUtils.clamp(targetPitchRef.current, -0.08, 0.22);
+                isWalking = false;
+                onCanoeChange(true);
+                onCanoeSplash?.(true);
+              }
+            } else {
+              waterPushTimeRef.current = 0;
+            }
+          } else {
+            waterPushTimeRef.current = 0;
+          }
         }
+      } else {
+        waterPushTimeRef.current = 0;
       }
     }
 
@@ -494,41 +836,67 @@ const FirstPersonRig = ({
     yawRef.current += yawStep * lookAlpha;
     pitchRef.current = THREE.MathUtils.lerp(pitchRef.current, targetPitchRef.current, lookAlpha);
 
-    // Subtle natural footsteps head-bob + soft footstep SFX synced to each stride trough
-    if (isWalking) {
-      if (!wasWalkingRef.current) {
-        walkPhaseRef.current = Math.PI * 1.15;
-        lastStepCycleRef.current = Math.floor((walkPhaseRef.current + Math.PI * 0.5) / (Math.PI * 2));
-      }
-      walkPhaseRef.current += dt * (movement.sprint ? 11.5 : 8.2);
-      const stepCycle = Math.floor((walkPhaseRef.current + Math.PI * 0.5) / (Math.PI * 2));
-      if (stepCycle > lastStepCycleRef.current) {
-        lastStepCycleRef.current = stepCycle;
-        if (onFootstep) {
-          const surface: FootstepSurface =
-            getWoodStructureHeight(posXRef.current, posZRef.current) !== null
-              ? 'wood'
-              : getDistanceToFootpath(posXRef.current, posZRef.current) < 2.15 ||
-                posXRef.current < getAlpineLakeShoreX(posZRef.current) + 18
-              ? 'path'
-              : 'grass';
-          onFootstep(movement.sprint, surface);
-        }
-      }
-      const desiredBob = Math.sin(walkPhaseRef.current) * 0.055;
-      walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, desiredBob, 1 - Math.exp(-12 * dt));
-    } else {
-      walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, 0, 1 - Math.exp(-10 * dt));
-    }
-    wasWalkingRef.current = isWalking;
+    // Camera position & height binding: seated inside canoe vs. walking on ground/wood
+    if (cs.occupied) {
+      const seatX = cs.x + Math.sin(cs.yaw) * CANOE_SEAT_LOCAL_Z;
+      const seatZ = cs.z + Math.cos(cs.yaw) * CANOE_SEAT_LOCAL_Z;
+      const seatWave = getAlpineLakeWaveOffset(seatX, seatZ, now);
+      const seatY = ALPINE_LAKE_WATER_Y + seatWave + CANOE_EYE_HEIGHT_ABOVE_WATER - 0.032;
 
-    // Bind camera height tightly to the ground surface directly underfoot
-    const desiredEyeY = getStandingHeight(posXRef.current, posZRef.current);
-    currentYRef.current = THREE.MathUtils.lerp(
-      currentYRef.current,
-      desiredEyeY,
-      1 - Math.exp(-16 * dt)
-    );
+      if (seatTransitionRef.current > 0) {
+        seatTransitionRef.current = Math.max(0, seatTransitionRef.current - dt);
+        const seatAlpha = 1 - Math.exp(-11 * dt);
+        posXRef.current = THREE.MathUtils.lerp(posXRef.current, seatX, seatAlpha);
+        posZRef.current = THREE.MathUtils.lerp(posZRef.current, seatZ, seatAlpha);
+      } else {
+        posXRef.current = seatX;
+        posZRef.current = seatZ;
+      }
+
+      walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, 0, 1 - Math.exp(-10 * dt));
+      wasWalkingRef.current = false;
+      currentYRef.current = THREE.MathUtils.lerp(
+        currentYRef.current,
+        seatY,
+        1 - Math.exp(-14 * dt)
+      );
+    } else {
+      // Subtle natural footsteps head-bob + soft footstep SFX synced to each stride trough
+      if (isWalking) {
+        if (!wasWalkingRef.current) {
+          walkPhaseRef.current = Math.PI * 1.15;
+          lastStepCycleRef.current = Math.floor((walkPhaseRef.current + Math.PI * 0.5) / (Math.PI * 2));
+        }
+        walkPhaseRef.current += dt * (movement.sprint ? 11.5 : 8.2);
+        const stepCycle = Math.floor((walkPhaseRef.current + Math.PI * 0.5) / (Math.PI * 2));
+        if (stepCycle > lastStepCycleRef.current) {
+          lastStepCycleRef.current = stepCycle;
+          if (onFootstep) {
+            const surface: FootstepSurface =
+              getWoodStructureHeight(posXRef.current, posZRef.current) !== null
+                ? 'wood'
+                : getDistanceToFootpath(posXRef.current, posZRef.current) < 2.15 ||
+                  posXRef.current < getAlpineLakeShoreX(posZRef.current) + 18
+                ? 'path'
+                : 'grass';
+            onFootstep(movement.sprint, surface);
+          }
+        }
+        const desiredBob = Math.sin(walkPhaseRef.current) * 0.055;
+        walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, desiredBob, 1 - Math.exp(-12 * dt));
+      } else {
+        walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, 0, 1 - Math.exp(-10 * dt));
+      }
+      wasWalkingRef.current = isWalking;
+
+      // Bind camera height tightly to the ground surface directly underfoot
+      const desiredEyeY = getStandingHeight(posXRef.current, posZRef.current);
+      currentYRef.current = THREE.MathUtils.lerp(
+        currentYRef.current,
+        desiredEyeY,
+        1 - Math.exp(-16 * dt)
+      );
+    }
 
     camera.rotation.order = 'YXZ';
     camera.position.set(posXRef.current, currentYRef.current + walkBobRef.current, posZRef.current);
@@ -550,13 +918,17 @@ const FirstPersonRig = ({
       }
     }
 
-    // Focus point slightly ahead of the player so grasshoppers, streamed grass, & shadows stay active all the way to the pier
+    // Focus point slightly ahead of the player so grasshoppers & streamed grass stay active on land
     const fwdX = -Math.sin(yawRef.current);
     const fwdZ = -Math.cos(yawRef.current);
     const focusX = THREE.MathUtils.clamp(posXRef.current + fwdX * 8, PIER_END_X - 10, EAST_GROTTO_MAX_X + 14);
     const focusZ = THREE.MathUtils.clamp(posZRef.current + fwdZ * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
     playerFocusRef.current.set(focusX, getTerrainMeshHeight(focusX, focusZ), focusZ);
-    playerPosRef.current.set(posXRef.current, currentYRef.current - EYE_HEIGHT, posZRef.current);
+    playerPosRef.current.set(
+      posXRef.current,
+      cs.occupied ? ALPINE_LAKE_WATER_Y : currentYRef.current - EYE_HEIGHT,
+      posZRef.current
+    );
 
     savedPoseRef.current = {
       x: posXRef.current,
@@ -671,6 +1043,7 @@ export default function App() {
   const [analyzeVariant, setAnalyzeVariant] = useState(0);
   const analyzeControlsRef = useRef<any>(null);
   const gotoParam = urlParams?.get('goto');
+  const startInCanoe = gotoParam === 'canoe';
   const initialPose: PlayerPose =
     gotoParam === 'pond'
       ? POND_OVERLOOK_POSE
@@ -678,6 +1051,10 @@ export default function App() {
       ? LAKE_STAIRS_OVERLOOK_POSE
       : gotoParam === 'lakeshore'
       ? LAKE_PIER_POSE
+      : gotoParam === 'lakebeach'
+      ? LAKE_BEACH_POSE
+      : gotoParam === 'canoe'
+      ? LAKE_CANOE_POSE
       : gotoParam === 'forest'
       ? FOREST_ENTRANCE_POSE
       : gotoParam === 'deepforest'
@@ -686,7 +1063,24 @@ export default function App() {
       ? WATERFALL_GROTTO_POSE
       : CLEARING_POSE;
   const savedPoseRef = useRef<PlayerPose>({ ...initialPose });
-  const initialStandingY = getStandingHeight(initialPose.x, initialPose.z);
+  const canoeStateRef = useRef<CanoeState>(
+    startInCanoe
+      ? {
+          ...DEFAULT_MOORED_CANOE,
+          occupied: true,
+          x: LAKE_CANOE_START.x,
+          z: LAKE_CANOE_START.z,
+          yaw: LAKE_CANOE_START.yaw,
+          speed: 5.5,
+          paddleEffort: 0.6,
+          paddlePhase: 0.9,
+        }
+      : { ...DEFAULT_MOORED_CANOE }
+  );
+  const [inCanoe, setInCanoe] = useState(startInCanoe);
+  const initialStandingY = startInCanoe
+    ? ALPINE_LAKE_WATER_Y + CANOE_EYE_HEIGHT_ABOVE_WATER - 0.032
+    : getStandingHeight(initialPose.x, initialPose.z);
   const [navStatus, setNavStatus] = useState<NavStatus>({
     x: initialPose.x,
     z: initialPose.z,
@@ -714,7 +1108,7 @@ export default function App() {
   const playerPosRef = useRef(
     new THREE.Vector3(
       initialPose.x,
-      getTerrainMeshHeight(initialPose.x, initialPose.z),
+      startInCanoe ? ALPINE_LAKE_WATER_Y : getTerrainMeshHeight(initialPose.x, initialPose.z),
       initialPose.z
     )
   );
@@ -787,6 +1181,14 @@ export default function App() {
 
   const handleFootstep = useCallback((isSprint: boolean, surface: FootstepSurface) => {
     audioEngineRef.current?.playFootstepSound(isSprint, surface);
+  }, []);
+
+  const handlePaddleStroke = useCallback((isSprint: boolean, side: number) => {
+    audioEngineRef.current?.playPaddleStrokeSound(isSprint, side);
+  }, []);
+
+  const handleCanoeSplash = useCallback((boarding: boolean) => {
+    audioEngineRef.current?.playCanoeSplashSound(boarding);
   }, []);
   
   // Shared camera zoom & landmark glide refs
@@ -1149,8 +1551,12 @@ export default function App() {
                 playerFocusRef={playerFocusRef}
                 playerPosRef={playerPosRef}
                 playerMoveDirRef={playerMoveDirRef}
+                canoeStateRef={canoeStateRef}
                 onNavUpdate={setNavStatus}
+                onCanoeChange={setInCanoe}
                 onFootstep={handleFootstep}
+                onPaddleStroke={handlePaddleStroke}
+                onCanoeSplash={handleCanoeSplash}
               />
               <PerspectiveCamera
                 makeDefault
@@ -1183,6 +1589,11 @@ export default function App() {
                 paused={analyzeMode}
               />
               <AlpineLakeWorld
+                timeOfDay={timeOfDay}
+                paused={analyzeMode}
+              />
+              <AlpineLakeCanoe
+                canoeStateRef={canoeStateRef}
                 timeOfDay={timeOfDay}
                 paused={analyzeMode}
               />
@@ -1409,7 +1820,9 @@ export default function App() {
 
           // Determine current named area
           let areaLabel = 'Meadow Hills';
-          if (distFromClearing < 34) {
+          if (inCanoe) {
+            areaLabel = 'Alpine Lake · Canoe';
+          } else if (distFromClearing < 34) {
             areaLabel = 'Clearing';
           } else if (navStatus.x < -294) {
             areaLabel = 'Alpine Lake';
@@ -1585,7 +1998,7 @@ export default function App() {
             onPointerLeave={() => setMovement(m => ({ ...m, forward: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, forward: false }))}
             className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.forward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Move Forward (W / Up)"
+            title={inCanoe ? "Paddle Forward (W / Up)" : "Move Forward (W / Up)"}
           >
             <ArrowUp size={20} />
           </button>
@@ -1597,7 +2010,7 @@ export default function App() {
             onPointerLeave={() => setMovement(m => ({ ...m, left: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, left: false }))}
             className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.left ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Walk Left (A)"
+            title={inCanoe ? "Steer Left (A / Left)" : "Walk Left (A)"}
           >
             <ArrowLeft size={20} />
           </button>
@@ -1614,7 +2027,7 @@ export default function App() {
             onPointerLeave={() => setMovement(m => ({ ...m, right: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, right: false }))}
             className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.right ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Walk Right (D)"
+            title={inCanoe ? "Steer Right (D / Right)" : "Walk Right (D)"}
           >
             <ArrowRight size={20} />
           </button>
@@ -1626,7 +2039,7 @@ export default function App() {
             onPointerLeave={() => setMovement(m => ({ ...m, backward: false }))}
             onPointerCancel={() => setMovement(m => ({ ...m, backward: false }))}
             className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.backward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title="Walk Backward (S / Down)"
+            title={inCanoe ? "Back-Paddle (S / Down)" : "Walk Backward (S / Down)"}
           >
             <ArrowDown size={20} />
           </button>
@@ -1636,12 +2049,16 @@ export default function App() {
         <div className="hidden sm:flex items-center gap-2.5 text-slate-500 bg-white/70 backdrop-blur-sm px-3.5 py-1.5 rounded-full border border-white/40 shadow-sm">
           <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider">
             <Move size={11} className="text-lime-600" />
-            Drag: Look • WASD: Walk • Shift: Fast
+            {inCanoe
+              ? 'Drag: Look • W/S: Paddle • A/D: Steer'
+              : 'Drag: Look • WASD: Walk • Shift: Fast'}
           </div>
           <div className="w-px h-3 bg-slate-300" />
           <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider">
             <ZoomIn size={11} className="text-lime-600" />
-            Scroll: Zoom • Arrows: Move/Turn
+            {inCanoe
+              ? 'Paddle to Pier or Shore to Exit'
+              : 'Scroll: Zoom • Arrows: Move/Turn'}
           </div>
         </div>
       </div>

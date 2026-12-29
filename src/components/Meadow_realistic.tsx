@@ -1142,7 +1142,7 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         fogRef.current.far = THREE.MathUtils.lerp(fogRef.current.far, targetFogFar, blend);
       }
 
-      // Keep directional sun shadow frustum centered near player as they cross hills
+      // Keep directional sun shadow frustum centered near player across hills and out onto Alpine Lake
       if (sunLightRef.current) {
         const targetSunIntensity = lightTargets.sunIntensity * THREE.MathUtils.lerp(1.0, 0.24, forestGloom);
         sunLightRef.current.color.lerp(lightTargets.sunColor, blend);
@@ -1152,15 +1152,18 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           blend
         );
 
-        const ldx = px - lastLightCenterRef.current.x;
-        const ldz = pz - lastLightCenterRef.current.z;
+        const ldx = playerWorldX - lastLightCenterRef.current.x;
+        const ldz = playerWorldZ - lastLightCenterRef.current.z;
         if (ldx * ldx + ldz * ldz > 16) {
-          lastLightCenterRef.current.x = Math.round(px / 4) * 4;
-          lastLightCenterRef.current.z = Math.round(pz / 4) * 4;
+          lastLightCenterRef.current.x = Math.round(playerWorldX / 4) * 4;
+          lastLightCenterRef.current.z = Math.round(playerWorldZ / 4) * 4;
         }
         const sx = lastLightCenterRef.current.x;
         const sz = lastLightCenterRef.current.z;
-        const sy = getTerrainHeight(sx, sz);
+        const sy = Math.max(
+          getTerrainHeight(sx, sz),
+          isInsideAlpineLake(sx, sz, 4) ? ALPINE_LAKE_WATER_Y : -999
+        );
         sunLightRef.current.position.set(
           sx + currentSunOffsetRef.current.x,
           sy + currentSunOffsetRef.current.y,

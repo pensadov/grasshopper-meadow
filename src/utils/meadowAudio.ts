@@ -23,6 +23,7 @@ export class MeadowAudioEngine {
   private lastJumpTime = 0;
   private lastLandTime = 0;
   private lastStepTime = 0;
+  private lastPaddleTime = 0;
   private stepFootIndex = 0;
 
   private initContext(): AudioContext | null {
@@ -506,6 +507,134 @@ export class MeadowAudioEngine {
     bp.connect(noiseEnv);
     noiseEnv.connect(dest);
     noiseSrc.start(now, offset, noiseDur + 0.025);
+  }
+
+  /**
+   * Gentle rhythmic canoe paddle dip and silky lake water pull synced to each stroke.
+   */
+  public playPaddleStrokeSound(isSprint: boolean, side: number) {
+    if (!this.enabled || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.ctx.state !== 'running') return;
+
+    const nowMs = performance.now();
+    if (nowMs - this.lastPaddleTime < 460) return;
+    this.lastPaddleTime = nowMs;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const jitter = 0.92 + Math.random() * 0.16;
+    const energy = isSprint ? 1.25 : 0.95;
+
+    const panner = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    if (panner) {
+      panner.pan.value = Math.max(-0.5, Math.min(0.5, side * 0.28));
+      panner.connect(this.masterGain);
+    }
+    const dest = panner ?? this.masterGain;
+
+    // 1. Soft underwater blade entry bloop / plunge
+    const dipOsc = ctx.createOscillator();
+    dipOsc.type = 'sine';
+    dipOsc.frequency.setValueAtTime(165 * jitter, now);
+    dipOsc.frequency.exponentialRampToValueAtTime(74 * jitter, now + 0.11);
+
+    const dipEnv = ctx.createGain();
+    dipEnv.gain.setValueAtTime(0.0001, now);
+    dipEnv.gain.linearRampToValueAtTime(0.095 * energy, now + 0.018);
+    dipEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.125);
+
+    dipOsc.connect(dipEnv);
+    dipEnv.connect(dest);
+    dipOsc.start(now);
+    dipOsc.stop(now + 0.14);
+
+    // 2. Silky sweeping water eddy & gentle blade pull swoosh
+    const swirlSrc = ctx.createBufferSource();
+    swirlSrc.buffer = this.noiseBuffer;
+    const offset = Math.random() * 2.2;
+
+    const swirlBp = ctx.createBiquadFilter();
+    swirlBp.type = 'bandpass';
+    swirlBp.frequency.setValueAtTime(420 * jitter, now);
+    swirlBp.frequency.exponentialRampToValueAtTime(1020 * jitter, now + 0.16);
+    swirlBp.frequency.exponentialRampToValueAtTime(340 * jitter, now + 0.44);
+    swirlBp.Q.value = 0.9;
+
+    const swirlEnv = ctx.createGain();
+    swirlEnv.gain.setValueAtTime(0.0001, now);
+    swirlEnv.gain.linearRampToValueAtTime(0.32 * energy, now + 0.085);
+    swirlEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.45);
+
+    swirlSrc.connect(swirlBp);
+    swirlBp.connect(swirlEnv);
+    swirlEnv.connect(dest);
+    swirlSrc.start(now, offset, 0.48);
+
+    // 3. Delicate airy drip shimmer as blade lifts out of the water
+    const dripStart = now + 0.22;
+    const dripSrc = ctx.createBufferSource();
+    dripSrc.buffer = this.noiseBuffer;
+    const dripBp = ctx.createBiquadFilter();
+    dripBp.type = 'bandpass';
+    dripBp.frequency.value = 2400 * jitter;
+    dripBp.Q.value = 1.4;
+
+    const dripEnv = ctx.createGain();
+    dripEnv.gain.setValueAtTime(0.0001, dripStart);
+    dripEnv.gain.linearRampToValueAtTime(0.09 * energy, dripStart + 0.04);
+    dripEnv.gain.exponentialRampToValueAtTime(0.0001, dripStart + 0.22);
+
+    dripSrc.connect(dripBp);
+    dripBp.connect(dripEnv);
+    dripEnv.connect(dest);
+    dripSrc.start(dripStart, (offset + 1.3) % 2.8, 0.24);
+  }
+
+  /**
+   * Warm hollow cedar hull rock + gentle shoreline water lap when automatically
+   * stepping onto or off the Alpine Lake canoe.
+   */
+  public playCanoeSplashSound(boarding: boolean) {
+    if (!this.enabled || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.ctx.state !== 'running') return;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Warm wooden hull knock
+    const hullOsc = ctx.createOscillator();
+    hullOsc.type = 'triangle';
+    hullOsc.frequency.setValueAtTime(boarding ? 152 : 178, now);
+    hullOsc.frequency.exponentialRampToValueAtTime(boarding ? 68 : 82, now + 0.11);
+
+    const hullEnv = ctx.createGain();
+    hullEnv.gain.setValueAtTime(0.0001, now);
+    hullEnv.gain.linearRampToValueAtTime(0.16, now + 0.01);
+    hullEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+
+    hullOsc.connect(hullEnv);
+    hullEnv.connect(this.masterGain);
+    hullOsc.start(now);
+    hullOsc.stop(now + 0.14);
+
+    // Gentle boat-rocking water lap
+    const lapSrc = ctx.createBufferSource();
+    lapSrc.buffer = this.noiseBuffer;
+    const lapBp = ctx.createBiquadFilter();
+    lapBp.type = 'bandpass';
+    lapBp.frequency.setValueAtTime(boarding ? 760 : 940, now);
+    lapBp.frequency.exponentialRampToValueAtTime(360, now + 0.34);
+    lapBp.Q.value = 0.85;
+
+    const lapEnv = ctx.createGain();
+    lapEnv.gain.setValueAtTime(0.0001, now);
+    lapEnv.gain.linearRampToValueAtTime(0.28, now + 0.045);
+    lapEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+
+    lapSrc.connect(lapBp);
+    lapBp.connect(lapEnv);
+    lapEnv.connect(this.masterGain);
+    lapSrc.start(now, Math.random() * 2.4, 0.38);
   }
 
   /**
