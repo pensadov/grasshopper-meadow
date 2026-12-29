@@ -33,7 +33,7 @@ export const STAIR_MID_HALF_WIDTH = 2.85;
 export const PIER_START_X = -306.0;
 export const PIER_TERRACE_START_X = -326.5;
 export const PIER_END_X = -332.0;
-export const PIER_Y = -1.62;
+export const PIER_Y = -1.36;
 export const PIER_HALF_WIDTH = 1.9;
 export const PIER_TERRACE_HALF_WIDTH = 2.9;
 
@@ -469,6 +469,13 @@ export function getTerrainHeight(x: number, z: number): number {
       if (x < beachEdgeX) {
         const beachT = THREE.MathUtils.clamp((beachEdgeX - x) / 16.0, 0, 1);
         lakesideY = THREE.MathUtils.lerp(STAIR_BOTTOM_Y, ALPINE_LAKE_WATER_Y, beachT);
+        // Keep beach terrain cleanly below the wooden pier planks while meeting the entry apron flush
+        if (absLakeDz < 15.5 && x < PIER_START_X + 0.5 && x > shoreX - 2) {
+          const pierMask =
+            (1 - THREE.MathUtils.smoothstep(absLakeDz, 8.5, 15.5)) *
+            THREE.MathUtils.smoothstep(PIER_START_X + 0.5 - x, 0.0, 2.8);
+          lakesideY = Math.min(lakesideY, THREE.MathUtils.lerp(lakesideY, PIER_Y - 0.24, pierMask));
+        }
       }
 
       // 4. Submerged alpine lakebed sloping steeply down into the deep glacial fjord basin
