@@ -23,6 +23,7 @@ import {
   clampCanoeXZ,
 } from './components/AlpineLakeCanoe';
 import { DarkForestWaterfallWorld } from './components/DarkForestWaterfallWorld';
+import { SnowyHighlandsWorld } from './components/SnowyHighlandsWorld';
 import { AnalyzeScene, AnalyzeOverlay, AnalyzeModelId } from './components/AnalyzeMode';
 import {
   getTerrainHeight,
@@ -62,6 +63,13 @@ import {
   EAST_GROTTO_MAX_X,
   getDarkForestPathZ,
   isInsideWaterfallPool,
+  SNOW_TRAIL_FORK,
+  FROZEN_LAKE_CENTER,
+  FROZEN_LAKE_ICE_Y,
+  SNOW_PLAYABLE_MAX_X,
+  SNOW_PLAYABLE_MIN_Z,
+  isInsideFrozenLake,
+  getSnowFactor,
 } from './components/terrainUtils';
 import { mulberry32 } from './components/meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from './utils/device';
@@ -71,7 +79,7 @@ import {
   ZoomIn, Zap, ZapOff,
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Glasses,
   ChevronUp, ChevronDown, LocateFixed, Move, Microscope,
-  Volume2, VolumeX, Sun, Sunrise, Sunset, Moon, Compass, Waves, Home, Mountain, TreePine
+  Volume2, VolumeX, Sun, Sunrise, Sunset, Moon, Compass, Waves, Home, Mountain, TreePine, Snowflake
 } from 'lucide-react';
 
 const EYE_HEIGHT = 2.15;
@@ -190,6 +198,30 @@ const WATERFALL_GROTTO_POSE: PlayerPose = {
   pitch: 0.09,
 };
 
+// Right at the fork just left of the Dark Forest entrance looking north along the snow-dusted pine trail
+const SNOW_TRAIL_FORK_POSE: PlayerPose = {
+  x: SNOW_TRAIL_FORK.x - 1.8,
+  z: SNOW_TRAIL_FORK.z + 5.5,
+  yaw: 0.08,
+  pitch: -0.02,
+};
+
+// Standing on the cozy southern snowy shore overlook beside the bench & stone lantern looking across the Frozen Lake
+const FROZEN_LAKE_POSE: PlayerPose = {
+  x: 247.0,
+  z: -190.8,
+  yaw: -0.15,
+  pitch: -0.02,
+};
+
+// Standing out on the glassy walkable Frozen Lake ice surface looking north-northeast across the winter basin
+const FROZEN_LAKE_ICE_POSE: PlayerPose = {
+  x: FROZEN_LAKE_CENTER.x - 6,
+  z: FROZEN_LAKE_CENTER.z + 12,
+  yaw: -0.22,
+  pitch: -0.01,
+};
+
 function clampPlayerXZ(
   x: number,
   z: number,
@@ -197,9 +229,15 @@ function clampPlayerXZ(
   prevZ?: number
 ): [number, number] {
   const inEastCorridorZ = z >= WATERFALL_Z - 42 && z <= WATERFALL_Z + 42;
-  const maxEastX = inEastCorridorZ ? EAST_GROTTO_MAX_X : WORLD_WALK_BOUND;
+  const inSnowHighlandsZ = z < -95;
+  const maxEastX = inEastCorridorZ
+    ? EAST_GROTTO_MAX_X
+    : inSnowHighlandsZ
+    ? SNOW_PLAYABLE_MAX_X
+    : WORLD_WALK_BOUND;
+  const minNorthZ = x > 146 ? SNOW_PLAYABLE_MIN_Z : -WORLD_WALK_BOUND;
   let cx = THREE.MathUtils.clamp(x, PIER_END_X + 0.65, maxEastX);
-  let cz = THREE.MathUtils.clamp(z, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
+  let cz = THREE.MathUtils.clamp(z, minNorthZ, WORLD_WALK_BOUND);
 
   // Keep player grounded on the shallow Valley Pond shore
   if (isInsidePond(cx, cz, -1.2)) {
@@ -253,8 +291,8 @@ function clampPlayerXZ(
     cx = shoreX + 0.9;
   }
 
-  // Eastern Dark Forest Corridor & Hidden Waterfall Grotto bounds
-  if (cx > FOREST_ENTRANCE_X + 2) {
+  // Eastern Dark Forest Corridor & Hidden Waterfall Grotto bounds (scoped south of the Snowy Highlands)
+  if (cx > FOREST_ENTRANCE_X + 2 && cz > -98 && cz < 10) {
     if (cx < 316) {
       // Gently guide walkers through the dense shadowy old-growth corridor flanking the winding dirt trail
       const pathZ = getDarkForestPathZ(cx);
@@ -287,6 +325,9 @@ function getStandingHeight(x: number, z: number): number {
   const terrainY = getTerrainMeshHeight(x, z);
   if (woodY !== null) {
     return Math.max(woodY, terrainY) + EYE_HEIGHT;
+  }
+  if (isInsideFrozenLake(x, z, 0.35)) {
+    return Math.max(terrainY, FROZEN_LAKE_ICE_Y) + EYE_HEIGHT;
   }
   if (isInsidePond(x, z, 0.5)) {
     return Math.max(terrainY, POND_WATER_Y - 0.12) + EYE_HEIGHT;
@@ -875,6 +916,10 @@ const FirstPersonRig = ({
             const surface: FootstepSurface =
               getWoodStructureHeight(posXRef.current, posZRef.current) !== null
                 ? 'wood'
+                : isInsideFrozenLake(posXRef.current, posZRef.current, 0.25)
+                ? 'ice'
+                : getSnowFactor(posXRef.current, posZRef.current) > 0.36
+                ? 'snow'
                 : getDistanceToFootpath(posXRef.current, posZRef.current) < 2.15 ||
                   posXRef.current < getAlpineLakeShoreX(posZRef.current) + 18
                 ? 'path'
@@ -922,7 +967,7 @@ const FirstPersonRig = ({
     const fwdX = -Math.sin(yawRef.current);
     const fwdZ = -Math.cos(yawRef.current);
     const focusX = THREE.MathUtils.clamp(posXRef.current + fwdX * 8, PIER_END_X - 10, EAST_GROTTO_MAX_X + 14);
-    const focusZ = THREE.MathUtils.clamp(posZRef.current + fwdZ * 8, -WORLD_WALK_BOUND, WORLD_WALK_BOUND);
+    const focusZ = THREE.MathUtils.clamp(posZRef.current + fwdZ * 8, SNOW_PLAYABLE_MIN_Z - 12, WORLD_WALK_BOUND);
     playerFocusRef.current.set(focusX, getTerrainMeshHeight(focusX, focusZ), focusZ);
     playerPosRef.current.set(
       posXRef.current,
@@ -1061,6 +1106,12 @@ export default function App() {
       ? DEEP_FOREST_POSE
       : gotoParam === 'waterfall'
       ? WATERFALL_GROTTO_POSE
+      : gotoParam === 'snowtrail'
+      ? SNOW_TRAIL_FORK_POSE
+      : gotoParam === 'frozenlake'
+      ? FROZEN_LAKE_POSE
+      : gotoParam === 'frozenice'
+      ? FROZEN_LAKE_ICE_POSE
       : CLEARING_POSE;
   const savedPoseRef = useRef<PlayerPose>({ ...initialPose });
   const canoeStateRef = useRef<CanoeState>(
@@ -1236,6 +1287,11 @@ export default function App() {
   const handleVisitForest = () => {
     fovTargetRef.current = DEFAULT_FOV;
     glideGoalRef.current = { ...FOREST_ENTRANCE_POSE };
+  };
+
+  const handleVisitFrozenLake = () => {
+    fovTargetRef.current = DEFAULT_FOV;
+    glideGoalRef.current = { ...FROZEN_LAKE_POSE };
   };
 
   // Sync Escape key exit while in Analyze mode
@@ -1601,6 +1657,11 @@ export default function App() {
                 timeOfDay={timeOfDay}
                 paused={analyzeMode}
               />
+              <SnowyHighlandsWorld
+                timeOfDay={timeOfDay}
+                playerPosRef={playerPosRef}
+                paused={analyzeMode}
+              />
               <MeadowWildlife
                 timeOfDay={timeOfDay}
                 playerFocusRef={playerFocusRef}
@@ -1813,6 +1874,10 @@ export default function App() {
           const distFromLake = Math.hypot(navStatus.x - (-298), navStatus.z - STAIR_Z);
           const distFromForest = Math.hypot(navStatus.x - FOREST_ENTRANCE_X, navStatus.z - FOREST_ENTRANCE_Z);
           const distFromWaterfall = Math.hypot(navStatus.x - WATERFALL_POOL_CENTER.x, navStatus.z - WATERFALL_Z);
+          const distFromFrozenLake = Math.hypot(
+            navStatus.x - FROZEN_LAKE_CENTER.x,
+            navStatus.z - FROZEN_LAKE_CENTER.z
+          );
           const headingDeg = (navStatus.headingRad * 180) / Math.PI;
           const normDeg = ((headingDeg % 360) + 360) % 360;
           const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -1828,6 +1893,10 @@ export default function App() {
             areaLabel = 'Alpine Lake';
           } else if (navStatus.x < -246 && Math.abs(navStatus.z - STAIR_Z) < 18) {
             areaLabel = 'Lake Stairs';
+          } else if (isInsideFrozenLake(navStatus.x, navStatus.z, 18)) {
+            areaLabel = 'Frozen Lake';
+          } else if (getSnowFactor(navStatus.x, navStatus.z) > 0.36) {
+            areaLabel = 'Snowy Woods';
           } else if (navStatus.x > 314 && Math.abs(navStatus.z - WATERFALL_Z) < 36) {
             areaLabel = 'Waterfall';
           } else if (navStatus.x > 240 && Math.abs(navStatus.z - WATERFALL_Z) < 48) {
@@ -1836,7 +1905,15 @@ export default function App() {
             areaLabel = 'Valley Pond';
           } else {
             for (const lm of LANDMARK_LOCATIONS) {
-              if (lm.id === 'clearing' || lm.id === 'pond' || lm.id === 'lake' || lm.id === 'waterfall') continue;
+              if (
+                lm.id === 'clearing' ||
+                lm.id === 'pond' ||
+                lm.id === 'lake' ||
+                lm.id === 'waterfall' ||
+                lm.id === 'frozenLake'
+              ) {
+                continue;
+              }
               if (Math.hypot(navStatus.x - lm.x, navStatus.z - lm.z) < 38) {
                 areaLabel = lm.label;
                 break;
@@ -1847,13 +1924,15 @@ export default function App() {
           const showBackToClearing = distFromClearing > 36;
           const showVisitPond = distFromPond > 34;
           const showVisitLake = distFromLake > 58;
-          const showVisitForest = distFromForest > 32 && distFromWaterfall > 42 && navStatus.x < 246;
+          const inDarkForestArea = navStatus.x >= 246 && Math.abs(navStatus.z - WATERFALL_Z) < 52;
+          const showVisitForest = distFromForest > 32 && distFromWaterfall > 42 && !inDarkForestArea;
+          const showVisitFrozenLake = distFromFrozenLake > 62;
 
           return (
             <div className="absolute top-4 right-4 sm:top-6 sm:right-6 pointer-events-auto flex flex-col items-end gap-1.5">
               <div
                 className="bg-white/80 backdrop-blur-md px-2.5 py-2 rounded-2xl shadow-xl border border-white/50 flex items-center gap-2.5"
-                title="Compass rose with landmark indicators (Lime: Clearing, Sky: Valley Pond, Amber: West Ridge, Royal Blue: Alpine Lake, Teal: Waterfall)"
+                title="Compass rose with landmark indicators (Lime: Clearing, Sky: Valley Pond, Amber: West Ridge, Royal Blue: Alpine Lake, Teal: Waterfall, Ice Blue: Frozen Lake)"
               >
                 {/* Live Rotating Compass Dial */}
                 <div className="relative w-9 h-9 rounded-full bg-slate-100/90 border border-slate-200/90 flex items-center justify-center shrink-0">
@@ -1927,6 +2006,16 @@ export default function App() {
                   >
                     <Mountain size={11} />
                     <span>Alpine Lake</span>
+                  </button>
+                )}
+                {showVisitFrozenLake && (
+                  <button
+                    onClick={handleVisitFrozenLake}
+                    className="flex items-center gap-1.5 bg-white/80 hover:bg-cyan-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-cyan-200/80 text-cyan-800 transition-all text-[9px] font-bold uppercase tracking-wider"
+                    title="Glide to the Snowy Highlands overlooking the Frozen Lake"
+                  >
+                    <Snowflake size={11} />
+                    <span>Frozen Lake</span>
                   </button>
                 )}
                 {showVisitForest && (

@@ -4,9 +4,11 @@ import { createTextureFromCanvas, IS_MOBILE_DEVICE } from '../utils/device';
 import {
   isInsidePond,
   getDistanceToFootpath,
+  getDistanceToSnowTrail,
   isInsideAlpineLake,
   isOnWoodStructure,
   isInsideDarkForest,
+  isInsideSnowRegion,
 } from './terrainUtils';
 
 export function mulberry32(seed: number): () => number {
@@ -794,7 +796,7 @@ export function applyMeadowWind(
  * of the terrain map and layering subtle aperiodic world-space meadow color drifts.
  */
 export function applyAntiTileTerrain(material: THREE.MeshStandardMaterial): void {
-  material.customProgramCacheKey = () => 'meadow-terrain-antitile-v3';
+  material.customProgramCacheKey = () => 'meadow-terrain-antitile-v4';
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -885,6 +887,44 @@ export function applyAntiTileTerrain(material: THREE.MeshStandardMaterial): void
             vec3 forestFloor = mix(darkHumus, wetBasalt, grottoShore * 0.84);
             forestFloor = mix(forestFloor, palePoolSand, poolBed * 0.85);
             sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, forestFloor, eastMask * 0.92);
+          }
+
+          // Transition northeast highlands (left of Dark Forest) smoothly into frost-rimed grass,
+          // wind-sculpted winter snowdrifts, crystalline glints, and submerged Frozen Lake slate bed
+          if (vTerrainWorldPos.x > 120.0 && vTerrainWorldPos.z < -64.0) {
+            vec2 sp = vTerrainWorldPos.xz;
+            float sEdge = sin(sp.x * 0.042 + 0.6) * 8.5 + cos(sp.y * 0.038 - 0.5) * 7.5 + sin((sp.x + sp.y) * 0.025) * 6.0;
+            float sX = smoothstep(146.0, 194.0, sp.x + sEdge * 0.55);
+            float sZ = smoothstep(96.0, 138.0, -sp.y - sEdge * 0.65);
+            float sTrail = (1.0 - smoothstep(10.0, 26.0, abs(sp.x - 230.0))) * smoothstep(70.0, 108.0, -sp.y) * 0.85;
+            float snowRaw = clamp(max(sX * sZ, sTrail), 0.0, 1.0);
+            // Micro-mottled snowline breakup so frost creeps organically into grass patches
+            float frostMottle = 0.5 + 0.3 * sin(sp.x * 0.42 + cos(sp.y * 0.38) * 1.8) + 0.2 * cos(sp.x * 1.1 - sp.y * 0.95);
+            float snowCov = smoothstep(0.14, 0.72, snowRaw + (frostMottle - 0.5) * 0.26 * (1.0 - snowRaw));
+            if (snowCov > 0.001) {
+              // Wind-carved sastrugi snowdrift waves + subtle cool alpine glacier-blue hollow tints
+              float driftA = 0.5 + 0.5 * sin(sp.x * 0.22 + sp.y * 0.14 + sin(sp.y * 0.07) * 2.1);
+              float driftB = 0.5 + 0.5 * cos(sp.x * 0.68 - sp.y * 0.54 + driftA * 1.4);
+              float powderGrain = 0.5 + 0.5 * sin(sp.x * 3.8 + sp.y * 3.1) * cos(sp.x * 4.7 - sp.y * 4.2);
+              vec3 snowCrest = vec3(0.95, 0.97, 1.00);
+              vec3 snowHollow = vec3(0.76, 0.85, 0.95);
+              vec3 snowCol = mix(snowHollow, snowCrest, clamp(driftA * 0.62 + driftB * 0.26 + powderGrain * 0.12, 0.0, 1.0));
+              // Delicate frosty ice-crystal micro-glint
+              float sparkle = smoothstep(0.92, 0.995, powderGrain * (0.65 + 0.35 * driftB));
+              snowCol += vec3(0.10, 0.11, 0.13) * sparkle;
+
+              // Submerged dark glacial slate-blue lakebed beneath the translucent Frozen Lake ice
+              vec2 flRel = (sp - vec2(256.0, -234.0)) / vec2(48.0, 36.0);
+              float flR = length(flRel);
+              float flBed = (1.0 - smoothstep(0.68, 1.08, flR)) * (1.0 - smoothstep(7.05, 7.45, vTerrainWorldPos.y));
+              vec3 frozenBedCol = mix(vec3(0.09, 0.19, 0.28), vec3(0.20, 0.34, 0.44), driftB);
+              snowCol = mix(snowCol, frozenBedCol, flBed * 0.92);
+
+              // Frosted pale-sage grass edge right along the snowline perimeter
+              vec3 frostGrass = mix(sampledDiffuseColor.rgb * vec3(0.94, 1.02, 1.08), snowCol, 0.45);
+              vec3 winterGround = mix(frostGrass, snowCol, smoothstep(0.22, 0.68, snowCov));
+              sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, winterGround, snowCov);
+            }
           }
 
           diffuseColor *= sampledDiffuseColor;
@@ -1533,7 +1573,9 @@ export function generateMeadowTrees(
     if (isInsideAlpineLake(x, z, 18.0)) return false;
     if (isOnWoodStructure(x, z, 5.5)) return false;
     if (isInsideDarkForest(x, z, 8.0)) return false;
+    if (isInsideSnowRegion(x, z, 8.0)) return false;
     if (getDistanceToFootpath(x, z) < 4.6) return false;
+    if (getDistanceToSnowTrail(x, z) < 4.6) return false;
     for (let i = 0; i < shadeSpots.length; i++) {
       const s = shadeSpots[i];
       if (Math.hypot(x - s.pos[0], z - s.pos[2]) < s.radius + 4.8) return false;

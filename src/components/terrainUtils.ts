@@ -54,8 +54,17 @@ export const WATERFALL_CLIFF_TOP_Y = 12.6;
 export const WATERFALL_Z = -54;
 export const EAST_GROTTO_MAX_X = 342;
 
+// Northern Snowy Highlands & Walkable Frozen Lake (branching left/north just before the Dark Forest entrance)
+export const SNOW_TRAIL_FORK = { x: 234, z: -63 };
+export const FROZEN_LAKE_CENTER = { x: 256, z: -234 };
+export const FROZEN_LAKE_ICE_Y = 7.4;
+export const FROZEN_LAKE_RX = 48;
+export const FROZEN_LAKE_RZ = 36;
+export const SNOW_PLAYABLE_MAX_X = 324;
+export const SNOW_PLAYABLE_MIN_Z = -290;
+
 export interface LandmarkPoint {
-  id: 'clearing' | 'pond' | 'ridge' | 'eastRise' | 'lake' | 'waterfall';
+  id: 'clearing' | 'pond' | 'ridge' | 'eastRise' | 'lake' | 'waterfall' | 'frozenLake';
   label: string;
   x: number;
   z: number;
@@ -69,6 +78,7 @@ export const LANDMARK_LOCATIONS: LandmarkPoint[] = [
   { id: 'eastRise', label: 'East Rise', x: 108, z: 18, color: '#10b981' },
   { id: 'lake', label: 'Alpine Lake', x: -316, z: STAIR_Z, color: '#2563eb' },
   { id: 'waterfall', label: 'Waterfall', x: 325, z: WATERFALL_Z, color: '#14b8a6' },
+  { id: 'frozenLake', label: 'Frozen Lake', x: FROZEN_LAKE_CENTER.x, z: FROZEN_LAKE_CENTER.z, color: '#38bdf8' },
 ];
 
 // Core winding countryside dirt footpath through East Rise, Clearing, Valley Pond overlook, and West Ridge
@@ -104,6 +114,16 @@ export const FOOTPATH_CONTROL_POINTS: [number, number][] = [
   [STAIR_TOP_DECK_START_X - 0.35, STAIR_Z],
 ];
 
+// Secondary winding winter trail branching left (North) just before the Dark Forest entrance up to the Frozen Lake shore
+export const SNOW_TRAIL_CONTROL_POINTS: [number, number][] = [
+  [SNOW_TRAIL_FORK.x, SNOW_TRAIL_FORK.z],
+  [229, -86],
+  [226, -114],
+  [232, -144],
+  [242, -172],
+  [249, -194.5],
+];
+
 // Pre-sampled dense polyline for fast O(N) footpath distance queries (trees, grasshoppers, footsteps)
 const FOOTPATH_SAMPLES: [number, number][] = (() => {
   const curve = new THREE.CatmullRomCurve3(
@@ -113,6 +133,18 @@ const FOOTPATH_SAMPLES: [number, number][] = (() => {
     0.5
   );
   const pts = curve.getSpacedPoints(340);
+  return pts.map((p) => [p.x, p.z] as [number, number]);
+})();
+
+// Pre-sampled polyline for the branching Snowy Highlands trail
+const SNOW_TRAIL_SAMPLES: [number, number][] = (() => {
+  const curve = new THREE.CatmullRomCurve3(
+    SNOW_TRAIL_CONTROL_POINTS.map(([x, z]) => new THREE.Vector3(x, 0, z)),
+    false,
+    'catmullrom',
+    0.5
+  );
+  const pts = curve.getSpacedPoints(90);
   return pts.map((p) => [p.x, p.z] as [number, number]);
 })();
 
@@ -216,6 +248,95 @@ export function getDarkForestCanopyFactor(x: number, z: number): number {
   const enter = THREE.MathUtils.smoothstep(x, 244, 264);
   const grottoOpen = THREE.MathUtils.smoothstep(x, 311, 325);
   return THREE.MathUtils.clamp(enter * zMask * (1 - grottoOpen * 0.84), 0, 1);
+}
+
+/**
+ * Approximate minimum horizontal distance from (x, z) to the branching Snowy Highlands winter trail.
+ */
+export function getDistanceToSnowTrail(x: number, z: number): number {
+  if (x < 185 || x > 285 || z > -40 || z < -220) return 999;
+  let minDistSq = Infinity;
+  for (let i = 0; i < SNOW_TRAIL_SAMPLES.length; i++) {
+    const dx = x - SNOW_TRAIL_SAMPLES[i][0];
+    const dz = z - SNOW_TRAIL_SAMPLES[i][1];
+    const dSq = dx * dx + dz * dz;
+    if (dSq < minDistSq) minDistSq = dSq;
+  }
+  return Math.sqrt(minDistSq);
+}
+
+/**
+ * Normalized organic radial distance from the Frozen Lake center (1.0 = exact snowy ice shoreline).
+ */
+export function getFrozenLakeNormDist(x: number, z: number): number {
+  const dx = x - FROZEN_LAKE_CENTER.x;
+  const dz = z - FROZEN_LAKE_CENTER.z;
+  const nx = dx / FROZEN_LAKE_RX;
+  const nz = dz / FROZEN_LAKE_RZ;
+  const r = Math.hypot(nx, nz);
+  if (r < 0.001) return 0;
+  const theta = Math.atan2(nz, nx);
+  const organic =
+    1 +
+    0.11 * Math.cos(theta * 2 - 0.45) +
+    0.07 * Math.sin(theta * 3 + 0.85) +
+    0.04 * Math.cos(theta * 4 - 1.2);
+  return r / organic;
+}
+
+/**
+ * True if (x, z) lies inside the walkable Frozen Lake ice surface (plus optional margin in world units).
+ */
+export function isInsideFrozenLake(x: number, z: number, margin = 0): boolean {
+  if (Math.abs(x - FROZEN_LAKE_CENTER.x) > FROZEN_LAKE_RX * 1.3 + margin) return false;
+  if (Math.abs(z - FROZEN_LAKE_CENTER.z) > FROZEN_LAKE_RZ * 1.3 + margin) return false;
+  const rx = FROZEN_LAKE_RX + margin;
+  const rz = FROZEN_LAKE_RZ + margin;
+  const dx = x - FROZEN_LAKE_CENTER.x;
+  const dz = z - FROZEN_LAKE_CENTER.z;
+  const nx = dx / rx;
+  const nz = dz / rz;
+  const r = Math.hypot(nx, nz);
+  if (r < 0.001) return true;
+  const theta = Math.atan2(nz, nx);
+  const organic =
+    1 +
+    0.11 * Math.cos(theta * 2 - 0.45) +
+    0.07 * Math.sin(theta * 3 + 0.85) +
+    0.04 * Math.cos(theta * 4 - 1.2);
+  return r < organic;
+}
+
+/**
+ * Smooth 0..1 seasonal snow cover factor matching the fragment shader in applyAntiTileTerrain:
+ * - 0.0 across the warm sunny meadow, Valley Pond, Alpine Lake, and Dark Forest interior
+ * - Transitions organically through frost-rimed grass along the northern trail branching left of Dark Forest
+ * - 1.0 across the Snowy Highlands, snow-laden pine basin, and Frozen Lake
+ */
+export function getSnowFactor(x: number, z: number): number {
+  if (x < 120 || z > -64) return 0;
+  const edgeWave =
+    Math.sin(x * 0.042 + 0.6) * 8.5 +
+    Math.cos(z * 0.038 - 0.5) * 7.5 +
+    Math.sin((x + z) * 0.025) * 6.0;
+  const xIn = THREE.MathUtils.smoothstep(x + edgeWave * 0.55, 146, 194);
+  const zIn = THREE.MathUtils.smoothstep(-z - edgeWave * 0.65, 96, 138);
+  const trailXMask = 1 - THREE.MathUtils.smoothstep(Math.abs(x - 230), 10, 26);
+  const trailZMask = THREE.MathUtils.smoothstep(-z, 70, 108);
+  const trailTongue = trailXMask * trailZMask * 0.85;
+  return THREE.MathUtils.clamp(Math.max(xIn * zIn, trailTongue), 0, 1);
+}
+
+/**
+ * True if (x, z) lies inside the snowy highlands biome (with optional border margin in world units).
+ */
+export function isInsideSnowRegion(x: number, z: number, margin = 0): boolean {
+  if (margin === 0) return getSnowFactor(x, z) > 0.35;
+  return (
+    getSnowFactor(x, z) > 0.32 ||
+    getSnowFactor(x + margin, z) > 0.45 ||
+    getSnowFactor(x, z - margin) > 0.45
+  );
 }
 
 /**
@@ -543,6 +664,64 @@ export function getTerrainHeight(x: number, z: number): number {
       const upperTerraceY =
         WATERFALL_CLIFF_TOP_Y + 0.65 + Math.sin(z * 0.09) * 0.9 + Math.cos(x * 0.08) * 0.6;
       h = THREE.MathUtils.lerp(h, upperTerraceY, cliffRimRise);
+    }
+  }
+
+  // Sculpt the Northern Snowy Highlands, Frozen Lake Basin, & Sheltered Winter Ridges (left of Dark Forest)
+  if (x > 130 && z < -68) {
+    const snowZone = getSnowFactor(x, z);
+    if (snowZone > 0.001) {
+      // 1. Softly sculpted snowy highland drifts gently rising above the meadow (+8.2m .. +11.4m)
+      const snowDrifts =
+        Math.sin(x * 0.045 - z * 0.036 + 0.8) * 1.15 +
+        Math.cos(x * 0.092 + z * 0.074 - 0.4) * 0.45 +
+        Math.sin(x * 0.022 + z * 0.026) * 0.85;
+      const highlandY = 8.95 + snowDrifts;
+      h = THREE.MathUtils.lerp(h, highlandY, snowZone * 0.86);
+
+      // Keep the winding winter approach trail smoothly graded up from the fork into the lakeside overlook
+      const trailDist = getDistanceToSnowTrail(x, z);
+      if (trailDist < 12 && z < -70 && z > -202) {
+        const trailMask = (1 - THREE.MathUtils.smoothstep(trailDist, 3.2, 12.0)) * snowZone;
+        const trailProg = THREE.MathUtils.clamp((-70 - z) / 124, 0, 1);
+        const trailTargetY = THREE.MathUtils.lerp(5.8, FROZEN_LAKE_ICE_Y + 0.72, trailProg);
+        h = THREE.MathUtils.lerp(h, trailTargetY, trailMask * 0.78);
+      }
+
+      // 2. Carve the natural glacial basin & gentle snowy banks around the walkable Frozen Lake
+      const fNormR = getFrozenLakeNormDist(x, z);
+      if (fNormR < 2.1) {
+        const basinPull = 1 - THREE.MathUtils.smoothstep(fNormR, 1.04, 2.02);
+        const bankHeight =
+          FROZEN_LAKE_ICE_Y +
+          0.34 +
+          Math.max(0, fNormR - 1.0) * 2.15 +
+          Math.sin(x * 0.085 + z * 0.072) * 0.22;
+        h = THREE.MathUtils.lerp(h, bankHeight, basinPull * 0.94);
+
+        // Dip smoothly beneath FROZEN_LAKE_ICE_Y inside the lake shoreline so translucent ice shows real depth
+        if (fNormR < 1.06) {
+          const bedDepthT = 1 - THREE.MathUtils.smoothstep(fNormR, 0.14, 1.04);
+          const lakeBedY = FROZEN_LAKE_ICE_Y - 2.65 * Math.pow(bedDepthT, 1.2);
+          const innerBlend = 1 - THREE.MathUtils.smoothstep(fNormR, 0.74, 1.06);
+          h = THREE.MathUtils.lerp(h, lakeBedY, innerBlend);
+        }
+      }
+
+      // 3. Dramatic sheltered Snowy Alpine Ridges framing the far North, NE, and NW horizon behind the Frozen Lake
+      const northRidge = THREE.MathUtils.smoothstep(-z, 272, 362);
+      const eastRidge = THREE.MathUtils.smoothstep(x, 314, 374) * THREE.MathUtils.smoothstep(-z, 145, 225);
+      const westShoulder =
+        (1 - THREE.MathUtils.smoothstep(x, 162, 206)) * THREE.MathUtils.smoothstep(-z, 215, 295);
+      const ridgeEnv = Math.max(northRidge, eastRidge * 0.88, westShoulder * 0.58);
+      if (ridgeEnv > 0.001) {
+        const crag =
+          0.58 +
+          0.26 * Math.sin(x * 0.036 - z * 0.029 + 1.1) +
+          0.16 * Math.cos(x * 0.078 + z * 0.064 - 0.5);
+        const ridgeHeight = 26.5 * Math.pow(ridgeEnv, 1.25) * crag;
+        h += ridgeHeight * snowZone;
+      }
     }
   }
 

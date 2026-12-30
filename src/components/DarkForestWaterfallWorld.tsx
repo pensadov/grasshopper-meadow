@@ -17,6 +17,8 @@ import {
   isInsideWaterfallPool,
   getTerrainMeshHeight,
   getDistanceToFootpath,
+  getDistanceToSnowTrail,
+  getSnowFactor,
 } from './terrainUtils';
 import {
   mulberry32,
@@ -1157,6 +1159,7 @@ function generateDarkForestAndGrottoFoliage(): {
     const minPathClear = allowCloseToPath ? 3.5 : 4.2;
     if (x >= 244 && x <= 324 && Math.abs(z - getDarkForestPathZ(x)) < minPathClear) return false;
     if (x < 252 && getDistanceToFootpath(x, z) < 4.4) return false;
+    if (getSnowFactor(x, z) > 0.42 || getDistanceToSnowTrail(x, z) < 4.5) return false;
     // Keep the western waterfall viewing clearing unobstructed so the pool & cliff vista pops cleanly!
     if (x >= 319 && x <= 332 && Math.abs(z - WATERFALL_Z) < 11.5) return false;
     for (let i = 0; i < allTreeCoords.length; i++) {
