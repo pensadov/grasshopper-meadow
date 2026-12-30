@@ -16,6 +16,8 @@ import {
   isOnWoodStructure,
   STAIR_Z,
   STAIR_MID_HALF_WIDTH,
+  getSnowFactor,
+  isInsideFrozenLake,
 } from './terrainUtils';
 
 const ROAM_WORLD_LIMIT = WORLD_WALK_BOUND - 5;
@@ -86,6 +88,11 @@ function nudgeOutOfPond(x: number, z: number): [number, number] {
   if (isOnWoodStructure(nx, nz, 1.5)) {
     const pushSign = nz >= STAIR_Z ? 1 : -1;
     nz = STAIR_Z + pushSign * (STAIR_MID_HALF_WIDTH + 3.2);
+  }
+  if (isInsideFrozenLake(nx, nz, 6.0) || getSnowFactor(nx, nz) > 0.36) {
+    // Keep warm-meadow grasshoppers south/west of the deep snowline
+    nx = Math.min(nx, 140 - Math.random() * 18);
+    nz = Math.max(nz, -82 + Math.random() * 16);
   }
   return [
     THREE.MathUtils.clamp(nx, -304, ROAM_WORLD_LIMIT),
@@ -292,11 +299,13 @@ export const Grasshopper = React.memo<GrasshopperProps>(({
         distance = Math.hypot(candX - initialPos.current.x, candZ - initialPos.current.z);
       }
 
-      // Keep landing spots on dry meadow/shoreline instead of Valley Pond, Alpine Lake, or wooden stairs
+      // Keep landing spots on dry meadow/shoreline instead of Valley Pond, Alpine Lake, wooden stairs, or deep snow
       if (
         isInsidePond(candX, candZ, 1.6) ||
         isInsideAlpineLake(candX, candZ, 3.2) ||
-        isOnWoodStructure(candX, candZ, 1.5)
+        isOnWoodStructure(candX, candZ, 1.5) ||
+        isInsideFrozenLake(candX, candZ, 4.0) ||
+        getSnowFactor(candX, candZ) > 0.36
       ) {
         [candX, candZ] = nudgeOutOfPond(candX, candZ);
         forwardAngle = Math.atan2(candX - initialPos.current.x, candZ - initialPos.current.z);

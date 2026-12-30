@@ -5,11 +5,16 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import {
   FOOTPATH_CONTROL_POINTS,
   FOOTPATH_CORE_POINTS,
+  SNOW_TRAIL_CONTROL_POINTS,
+  FOREST_ENTRANCE_X,
+  FOREST_ENTRANCE_Z,
+  FROZEN_LAKE_CENTER,
   POND_CENTER,
   POND_WATER_Y,
   getPondRadiusAtAngle,
   getTerrainMeshHeight,
   getDistanceToFootpath,
+  getSnowFactor,
 } from './terrainUtils';
 import { mulberry32, applyMeadowWind } from './meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from '../utils/device';
@@ -142,6 +147,72 @@ function createFootpathGeometry(): THREE.BufferGeometry {
     }
   }
 
+  // Secondary winter trail branching left (North) before the Dark Forest up to the Frozen Lake shore
+  const snowCurve = new THREE.CatmullRomCurve3(
+    SNOW_TRAIL_CONTROL_POINTS.map(([x, z]) => new THREE.Vector3(x, 0, z)),
+    false,
+    'catmullrom',
+    0.5
+  );
+  const snowSteps = IS_MOBILE_DEVICE ? 76 : 120;
+  const snowBaseVert = positions.length / 3;
+  const snowPackedCenter = new THREE.Color('#c9d9e6');
+  const snowPackedRut = new THREE.Color('#97aec0');
+  const snowEdge = new THREE.Color('#dce9f5');
+
+  for (let i = 0; i <= snowSteps; i++) {
+    const u = i / snowSteps;
+    snowCurve.getPointAt(u, pt);
+    snowCurve.getTangentAt(u, tan);
+    tan.y = 0;
+    tan.normalize();
+
+    const perpX = -tan.z;
+    const perpZ = tan.x;
+
+    // Feather cleanly at the fork join (u -> 0) and where the trail opens onto the snowy lakeside overlook (u -> 1)
+    const startFade = THREE.MathUtils.smoothstep(u, 0.0, 0.04);
+    const lakeEndFade = 1 - THREE.MathUtils.smoothstep(u, 0.90, 1.0);
+    const snowMix = THREE.MathUtils.clamp(getSnowFactor(pt.x, pt.z) * 1.12, 0, 1);
+    const halfWidth = 1.48 + Math.sin(u * 14.0) * 0.16;
+
+    for (let j = 0; j < colsPerRow; j++) {
+      const f = acrossOffsets[j];
+      const wx = pt.x + perpX * f * halfWidth;
+      const wz = pt.z + perpZ * f * halfWidth;
+      const groundY = getTerrainMeshHeight(wx, wz);
+      const lift = Math.abs(f) >= 0.99 ? 0.014 : 0.036;
+
+      positions.push(wx, groundY + lift, wz);
+
+      const pebbleNoise =
+        0.5 +
+        0.3 * Math.sin(wx * 0.72 + wz * 0.58) +
+        0.2 * Math.cos(wx * 1.3 - wz * 1.05);
+      if (Math.abs(f) >= 0.95) {
+        tmp.copy(edgeCol).lerp(snowEdge, snowMix);
+      } else if (Math.abs(f) >= 0.4) {
+        tmp.lerpColors(rutCol, centerCol, pebbleNoise * 0.55);
+        tmp.lerp(snowPackedRut, snowMix * 0.88);
+      } else {
+        tmp.lerpColors(rutCol, centerCol, 0.5 + pebbleNoise * 0.5);
+        tmp.lerp(snowPackedCenter, snowMix * 0.85);
+      }
+
+      colors.push(tmp.r, tmp.g, tmp.b);
+      edgeAlphas.push(acrossAlphas[j] * startFade * lakeEndFade * (1 - snowMix * 0.22));
+    }
+  }
+
+  for (let i = 0; i < snowSteps; i++) {
+    const row = snowBaseVert + i * colsPerRow;
+    const next = snowBaseVert + (i + 1) * colsPerRow;
+    for (let j = 0; j < colsPerRow - 1; j++) {
+      indices.push(row + j, row + j + 1, next + j);
+      indices.push(row + j + 1, next + j + 1, next + j);
+    }
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -233,7 +304,11 @@ function createWoodenFencesGeometry(): THREE.BufferGeometry {
  * Builds 4 rustic wooden trail signposts at key exploration landmarks pointing along the trail.
  */
 function createTrailMarkersGeometry(): THREE.BufferGeometry {
-  const markers: { x: number; z: number; planks: { yaw: number; y: number; tint: string }[] }[] = [
+  const markers: {
+    x: number;
+    z: number;
+    planks: { yaw: number; y: number; tint: string; tipTop?: string; tipBot?: string }[];
+  }[] = [
     // Clearing Trailhead (pointing NW to Valley Pond and SE to East Rise)
     {
       x: -14.5,
@@ -264,6 +339,27 @@ function createTrailMarkersGeometry(): THREE.BufferGeometry {
       z: 14,
       planks: [{ yaw: Math.atan2(0 - 104, 0 - 14), y: 1.98, tint: '#b5946e' }],
     },
+    // Dark Forest / Frozen Lake Fork Signpost (pointing Left/North to Frozen Lake and East to Dark Forest)
+    {
+      x: 237.2,
+      z: -66.5,
+      planks: [
+        {
+          yaw: Math.atan2(FROZEN_LAKE_CENTER.x - 237.2, FROZEN_LAKE_CENTER.z - -66.5),
+          y: 2.04,
+          tint: '#bcc7d2',
+          tipTop: '#bae6fd',
+          tipBot: '#38bdf8',
+        },
+        {
+          yaw: Math.atan2(FOREST_ENTRANCE_X - 237.2, FOREST_ENTRANCE_Z - -66.5),
+          y: 1.68,
+          tint: '#9b7f60',
+          tipTop: '#5eead4',
+          tipBot: '#0f766e',
+        },
+      ],
+    },
   ];
 
   const parts: THREE.BufferGeometry[] = [];
@@ -289,7 +385,13 @@ function createTrailMarkersGeometry(): THREE.BufferGeometry {
       parts.push(board);
 
       // Painted tip marker on arrow end for crisp visual contrast
-      const tip = paintWoodBox(0.09, 0.16, 0.16, '#e7c98f', '#b5955a');
+      const tip = paintWoodBox(
+        0.09,
+        0.16,
+        0.16,
+        plank.tipTop ?? '#e7c98f',
+        plank.tipBot ?? '#b5955a'
+      );
       tip.translate(0, 0, 0.94);
       tip.rotateY(plank.yaw);
       tip.translate(m.x, gy + plank.y, m.z);

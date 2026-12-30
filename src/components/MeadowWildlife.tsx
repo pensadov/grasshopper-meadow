@@ -6,6 +6,9 @@ import {
   ALPINE_LAKE_WATER_Y,
   isInsideWaterfallPool,
   WATERFALL_POOL_WATER_Y,
+  isInsideFrozenLake,
+  FROZEN_LAKE_ICE_Y,
+  getSnowFactor,
 } from './terrainUtils';
 import { mulberry32 } from './meadowRealisticAssets';
 import { IS_MOBILE_DEVICE } from '../utils/device';
@@ -312,7 +315,8 @@ export const MeadowWildlife: React.FC<MeadowWildlifeProps> = React.memo(
             b.speed;
 
           const wfFloor = isInsideWaterfallPool(x, z, 2.5) ? WATERFALL_POOL_WATER_Y + 0.65 : -99;
-          const groundY = Math.max(getTerrainHeight(x, z), ALPINE_LAKE_WATER_Y + 0.5, wfFloor);
+          const iceFloor = isInsideFrozenLake(x, z, 2.5) ? FROZEN_LAKE_ICE_Y + 0.55 : -99;
+          const groundY = Math.max(getTerrainHeight(x, z), ALPINE_LAKE_WATER_Y + 0.5, wfFloor, iceFloor);
           const bob = Math.sin(t * 2.4 + b.phase) * 0.35 + Math.sin(t * 5.2 + b.phase) * 0.08;
           const y = groundY + b.height + bob;
           const heading = Math.atan2(vx, vz);
@@ -322,10 +326,12 @@ export const MeadowWildlife: React.FC<MeadowWildlifeProps> = React.memo(
           const flapAmp = glideWave > 0.65 ? 0.25 : 0.92;
           const flap = Math.sin(t * b.flapSpeed + b.phase) * flapAmp + 0.15;
 
+          const snowHide = 1 - THREE.MathUtils.smoothstep(getSnowFactor(x, z), 0.38, 0.72);
+          const sFinal = b.scale * snowHide;
           pos.set(x, y, z);
           euler.set(0.12, heading, 0);
           quat.setFromEuler(euler);
-          scl.set(b.scale, b.scale, b.scale);
+          scl.set(sFinal, sFinal, sFinal);
 
           // Left wing
           wingEuler.set(0, 0, -flap);
@@ -366,7 +372,8 @@ export const MeadowWildlife: React.FC<MeadowWildlifeProps> = React.memo(
         else if (z - fz < -POLLEN_HALF) z += POLLEN_PATCH;
 
         const wfFloor = isInsideWaterfallPool(x, z, 2.5) ? WATERFALL_POOL_WATER_Y + 0.55 : -99;
-        const gY = Math.max(getTerrainHeight(x, z), ALPINE_LAKE_WATER_Y + 0.5, wfFloor);
+        const iceFloor = isInsideFrozenLake(x, z, 2.5) ? FROZEN_LAKE_ICE_Y + 0.45 : -99;
+        const gY = Math.max(getTerrainHeight(x, z), ALPINE_LAKE_WATER_Y + 0.5, wfFloor, iceFloor);
         const y = gY + baseHeights[i] + Math.sin(t * 0.9 + phases[i]) * 0.45;
         pArr[idx] = x;
         pArr[idx + 1] = y;

@@ -1,6 +1,6 @@
 import { TimeOfDay } from './atmosphere';
 
-export type FootstepSurface = 'grass' | 'path' | 'wood';
+export type FootstepSurface = 'grass' | 'path' | 'wood' | 'snow' | 'ice';
 
 /**
  * Procedural Web Audio ambient meadow soundscape (zero external audio files).
@@ -437,19 +437,55 @@ export class MeadowAudioEngine {
     }
     const dest = panner ?? this.masterGain;
 
-    // 1. Soft muffled earth heel thump or hollow wooden stair/pier plank knock
+    // 1. Soft muffled earth heel thump, wooden plank knock, powder snow compression, or crisp ice tap
     const thumpOsc = ctx.createOscillator();
-    thumpOsc.type = surface === 'wood' ? 'triangle' : 'sine';
-    const fStart = (surface === 'wood' ? 168 : surface === 'path' ? 128 : 96) * jitter;
-    const fEnd = surface === 'wood' ? 76 : surface === 'path' ? 56 : 44;
-    const thumpDur = surface === 'wood' ? 0.064 : surface === 'path' ? 0.068 : 0.082;
+    thumpOsc.type = surface === 'wood' || surface === 'ice' ? 'triangle' : 'sine';
+    const fStart =
+      (surface === 'ice'
+        ? 440
+        : surface === 'wood'
+        ? 168
+        : surface === 'snow'
+        ? 86
+        : surface === 'path'
+        ? 128
+        : 96) * jitter;
+    const fEnd =
+      surface === 'ice'
+        ? 210
+        : surface === 'wood'
+        ? 76
+        : surface === 'snow'
+        ? 42
+        : surface === 'path'
+        ? 56
+        : 44;
+    const thumpDur =
+      surface === 'ice'
+        ? 0.048
+        : surface === 'wood'
+        ? 0.064
+        : surface === 'snow'
+        ? 0.095
+        : surface === 'path'
+        ? 0.068
+        : 0.082;
     thumpOsc.frequency.setValueAtTime(fStart, now);
     thumpOsc.frequency.exponentialRampToValueAtTime(fEnd, now + thumpDur);
 
     const thumpEnv = ctx.createGain();
-    const thumpPeak = (surface === 'wood' ? 0.135 : surface === 'path' ? 0.09 : 0.072) * energy;
+    const thumpPeak =
+      (surface === 'ice'
+        ? 0.115
+        : surface === 'wood'
+        ? 0.135
+        : surface === 'snow'
+        ? 0.062
+        : surface === 'path'
+        ? 0.09
+        : 0.072) * energy;
     thumpEnv.gain.setValueAtTime(0.0001, now);
-    thumpEnv.gain.linearRampToValueAtTime(thumpPeak, now + 0.007);
+    thumpEnv.gain.linearRampToValueAtTime(thumpPeak, now + (surface === 'snow' ? 0.018 : 0.007));
     thumpEnv.gain.exponentialRampToValueAtTime(0.0001, now + thumpDur);
 
     thumpOsc.connect(thumpEnv);
@@ -457,32 +493,40 @@ export class MeadowAudioEngine {
     thumpOsc.start(now);
     thumpOsc.stop(now + thumpDur + 0.015);
 
-    // Subtle wooden deck board resonance for stairs & lakeside pier
-    if (surface === 'wood') {
+    // Subtle wooden deck board resonance for stairs & pier, or crisp glassy ping on Frozen Lake ice
+    if (surface === 'wood' || surface === 'ice') {
       const woodOsc = ctx.createOscillator();
       woodOsc.type = 'sine';
-      woodOsc.frequency.setValueAtTime(365 * jitter, now);
-      woodOsc.frequency.exponentialRampToValueAtTime(220 * jitter, now + 0.048);
+      woodOsc.frequency.setValueAtTime((surface === 'ice' ? 1180 : 365) * jitter, now);
+      woodOsc.frequency.exponentialRampToValueAtTime((surface === 'ice' ? 840 : 220) * jitter, now + 0.052);
 
       const woodEnv = ctx.createGain();
       woodEnv.gain.setValueAtTime(0.0001, now);
-      woodEnv.gain.linearRampToValueAtTime(0.055 * energy, now + 0.005);
-      woodEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.048);
+      woodEnv.gain.linearRampToValueAtTime((surface === 'ice' ? 0.036 : 0.055) * energy, now + 0.004);
+      woodEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.052);
 
       woodOsc.connect(woodEnv);
       woodEnv.connect(dest);
       woodOsc.start(now);
-      woodOsc.stop(now + 0.06);
+      woodOsc.stop(now + 0.065);
     }
 
-    // 2. Soft grass brush, packed-dirt/gravel scuff, or dry wooden sole tap
+    // 2. Soft grass brush, packed-dirt scuff, dry wooden sole tap, crisp snow powder crunch, or frosty ice scrape
     const noiseSrc = ctx.createBufferSource();
     noiseSrc.buffer = this.noiseBuffer;
     const offset = Math.random() * 2.6;
 
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    if (surface === 'wood') {
+    if (surface === 'snow') {
+      bp.frequency.setValueAtTime(2650 * jitter, now);
+      bp.frequency.exponentialRampToValueAtTime(1450 * jitter, now + 0.14);
+      bp.Q.value = 0.72;
+    } else if (surface === 'ice') {
+      bp.frequency.setValueAtTime(3400 * jitter, now);
+      bp.frequency.exponentialRampToValueAtTime(1950 * jitter, now + 0.065);
+      bp.Q.value = 1.65;
+    } else if (surface === 'wood') {
       bp.frequency.setValueAtTime(1480 * jitter, now);
       bp.frequency.exponentialRampToValueAtTime(760 * jitter, now + 0.065);
       bp.Q.value = 1.45;
@@ -496,11 +540,32 @@ export class MeadowAudioEngine {
       bp.Q.value = 0.85;
     }
 
-    const noiseDur = surface === 'wood' ? 0.068 : surface === 'path' ? 0.09 : 0.145;
+    const noiseDur =
+      surface === 'snow'
+        ? 0.165
+        : surface === 'ice'
+        ? 0.072
+        : surface === 'wood'
+        ? 0.068
+        : surface === 'path'
+        ? 0.09
+        : 0.145;
     const noiseEnv = ctx.createGain();
-    const noisePeak = (surface === 'wood' ? 0.15 : surface === 'path' ? 0.16 : 0.21) * energy;
+    const noisePeak =
+      (surface === 'snow'
+        ? 0.28
+        : surface === 'ice'
+        ? 0.18
+        : surface === 'wood'
+        ? 0.15
+        : surface === 'path'
+        ? 0.16
+        : 0.21) * energy;
     noiseEnv.gain.setValueAtTime(0.0001, now);
-    noiseEnv.gain.linearRampToValueAtTime(noisePeak, now + (surface === 'grass' ? 0.022 : 0.008));
+    noiseEnv.gain.linearRampToValueAtTime(
+      noisePeak,
+      now + (surface === 'snow' ? 0.032 : surface === 'grass' ? 0.022 : 0.008)
+    );
     noiseEnv.gain.exponentialRampToValueAtTime(0.0001, now + noiseDur);
 
     noiseSrc.connect(bp);

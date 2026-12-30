@@ -19,6 +19,11 @@ import {
   getDarkForestCanopyFactor,
   getWaterfallPoolNormDist,
   WATERFALL_Z,
+  FROZEN_LAKE_ICE_Y,
+  getSnowFactor,
+  getDistanceToSnowTrail,
+  getFrozenLakeNormDist,
+  isInsideFrozenLake,
 } from './terrainUtils';
 import { IS_MOBILE_DEVICE } from '../utils/device';
 import { TimeOfDay, TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
@@ -70,6 +75,10 @@ const UP_VEC = new THREE.Vector3(0, 1, 0);
 const FOREST_HEMI_SKY = new THREE.Color('#3b5954');
 const FOREST_HEMI_GROUND = new THREE.Color('#141f18');
 const FOREST_FOG_COLOR = new THREE.Color('#182422');
+const SNOW_HEMI_SKY = new THREE.Color('#cde6ff');
+const SNOW_HEMI_GROUND = new THREE.Color('#8da9c4');
+const SNOW_FOG_COLOR = new THREE.Color('#d6e7f7');
+const SNOW_FOG_DUSK = new THREE.Color('#5e7699');
 const _tmpLightColor = new THREE.Color();
 
 const CONTACT_SHADOW_OPACITY: Record<TimeOfDay, number> = {
@@ -248,6 +257,9 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       const alpineLakeBedCol = new THREE.Color('#394b4d');
       const darkForestCol = new THREE.Color('#5a644e');
       const grottoPoolCol = new THREE.Color('#8cb5a3');
+      const snowCrestCol = new THREE.Color('#f4f9ff');
+      const snowHollowCol = new THREE.Color('#d2e4f6');
+      const frozenBedCol = new THREE.Color('#305066');
       const tmpCol = new THREE.Color();
 
       for (let i = 0; i < tPos.count; i++) {
@@ -313,6 +325,21 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
           if (wNorm < 1.25) {
             const poolTint = 1 - THREE.MathUtils.smoothstep(wNorm, 0.65, 1.25);
             tmpCol.lerp(grottoPoolCol, poolTint * 0.72);
+          }
+        }
+
+        // Crisp luminous winter snow & submerged glacial lakebed in the northern Snowy Highlands
+        if (x > 120 && z < -64) {
+          const snowF = getSnowFactor(x, z);
+          if (snowF > 0.001) {
+            const crestRatio = THREE.MathUtils.clamp((y - 7.2) / 14.0, 0, 1);
+            const snowTone = snowHollowCol.clone().lerp(snowCrestCol, 0.42 + 0.58 * crestRatio);
+            tmpCol.lerp(snowTone, snowF * 0.96);
+            const fNorm = getFrozenLakeNormDist(x, z);
+            if (fNorm < 1.06 && y < FROZEN_LAKE_ICE_Y - 0.05) {
+              const bedMask = 1 - THREE.MathUtils.smoothstep(fNorm, 0.65, 1.06);
+              tmpCol.lerp(frozenBedCol, bedMask * 0.85);
+            }
           }
         }
 
@@ -628,10 +655,13 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       if (
         isInsidePond(x, z, 0.35) ||
         getDistanceToFootpath(x, z) < 2.1 ||
+        getDistanceToSnowTrail(x, z) < 2.1 ||
         isInsideAlpineLake(x, z, 11.5) ||
         isOnWoodStructure(x, z, 2.0) ||
         isInsideDarkForest(x, z, 2.0) ||
-        isInsideWaterfallPool(x, z, 2.5)
+        isInsideWaterfallPool(x, z, 2.5) ||
+        isInsideFrozenLake(x, z, 2.5) ||
+        getSnowFactor(x, z) > 0.28
       ) {
         scratch.pos.set(x, -50, z);
         scratch.quat.identity();
@@ -1109,10 +1139,11 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       }
 
       // Smoothly transition sun angle, light colors, contact shadows, and fog for time of day
-      // + dynamic eerie twilight mood shift inside the dense Dark Forest canopy (opening back up at the Waterfall Grotto!)
+      // + dynamic eerie twilight mood inside the Dark Forest + crisp cool winter air in Snowy Highlands
       const playerWorldX = playerPosRef ? playerPosRef.current.x : px;
       const playerWorldZ = playerPosRef ? playerPosRef.current.z : pz;
       const forestGloom = getDarkForestCanopyFactor(playerWorldX, playerWorldZ);
+      const snowPresence = getSnowFactor(playerWorldX, playerWorldZ) * (1 - forestGloom);
       const blend = 1 - Math.exp(-3.2 * dt);
       currentSunOffsetRef.current.lerp(lightTargets.sunOffset, blend);
       assets.contactShadowMat.opacity = THREE.MathUtils.lerp(
@@ -1122,10 +1153,19 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
       );
 
       if (hemiLightRef.current) {
-        const targetHemiIntensity = lightTargets.hemiIntensity * THREE.MathUtils.lerp(1.0, 0.56, forestGloom);
-        _tmpLightColor.copy(lightTargets.hemiSky).lerp(FOREST_HEMI_SKY, forestGloom * 0.85);
+        const targetHemiIntensity =
+          lightTargets.hemiIntensity *
+          THREE.MathUtils.lerp(1.0, 0.56, forestGloom) *
+          THREE.MathUtils.lerp(1.0, 1.12, snowPresence);
+        _tmpLightColor
+          .copy(lightTargets.hemiSky)
+          .lerp(FOREST_HEMI_SKY, forestGloom * 0.85)
+          .lerp(SNOW_HEMI_SKY, snowPresence * 0.42);
         hemiLightRef.current.color.lerp(_tmpLightColor, blend);
-        _tmpLightColor.copy(lightTargets.hemiGround).lerp(FOREST_HEMI_GROUND, forestGloom * 0.88);
+        _tmpLightColor
+          .copy(lightTargets.hemiGround)
+          .lerp(FOREST_HEMI_GROUND, forestGloom * 0.88)
+          .lerp(SNOW_HEMI_GROUND, snowPresence * 0.58);
         hemiLightRef.current.groundColor.lerp(_tmpLightColor, blend);
         hemiLightRef.current.intensity = THREE.MathUtils.lerp(
           hemiLightRef.current.intensity,
@@ -1134,15 +1174,21 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         );
       }
       if (fogRef.current) {
-        _tmpLightColor.copy(lightTargets.fogColor).lerp(FOREST_FOG_COLOR, forestGloom * 0.92);
-        const targetFogNear = THREE.MathUtils.lerp(240, 14, forestGloom);
-        const targetFogFar = THREE.MathUtils.lerp(1200, 84, forestGloom);
+        const winterFogTarget = timeOfDay === 'dusk' ? SNOW_FOG_DUSK : SNOW_FOG_COLOR;
+        _tmpLightColor
+          .copy(lightTargets.fogColor)
+          .lerp(FOREST_FOG_COLOR, forestGloom * 0.92)
+          .lerp(winterFogTarget, snowPresence * 0.48);
+        const baseFogNear = THREE.MathUtils.lerp(240, 180, snowPresence);
+        const baseFogFar = THREE.MathUtils.lerp(1200, 780, snowPresence);
+        const targetFogNear = THREE.MathUtils.lerp(baseFogNear, 14, forestGloom);
+        const targetFogFar = THREE.MathUtils.lerp(baseFogFar, 84, forestGloom);
         fogRef.current.color.lerp(_tmpLightColor, blend);
         fogRef.current.near = THREE.MathUtils.lerp(fogRef.current.near, targetFogNear, blend);
         fogRef.current.far = THREE.MathUtils.lerp(fogRef.current.far, targetFogFar, blend);
       }
 
-      // Keep directional sun shadow frustum centered near player across hills and out onto Alpine Lake
+      // Keep directional sun shadow frustum centered near player across hills, Alpine Lake, and Frozen Lake
       if (sunLightRef.current) {
         const targetSunIntensity = lightTargets.sunIntensity * THREE.MathUtils.lerp(1.0, 0.24, forestGloom);
         sunLightRef.current.color.lerp(lightTargets.sunColor, blend);
@@ -1162,7 +1208,8 @@ export const MeadowRealistic: React.FC<MeadowRealisticProps> = React.memo(
         const sz = lastLightCenterRef.current.z;
         const sy = Math.max(
           getTerrainHeight(sx, sz),
-          isInsideAlpineLake(sx, sz, 4) ? ALPINE_LAKE_WATER_Y : -999
+          isInsideAlpineLake(sx, sz, 4) ? ALPINE_LAKE_WATER_Y : -999,
+          isInsideFrozenLake(sx, sz, 4) ? FROZEN_LAKE_ICE_Y : -999
         );
         sunLightRef.current.position.set(
           sx + currentSunOffsetRef.current.x,
