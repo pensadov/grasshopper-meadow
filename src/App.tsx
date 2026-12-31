@@ -85,6 +85,10 @@ import {
 const EYE_HEIGHT = 2.15;
 const WALK_SPEED = 11.5;
 const SPRINT_SPEED = 20.5;
+const ICE_ACCEL_RATE = 3.8;
+const ICE_SLIDE_DRAG = 1.25;
+const ICE_SLIDE_FRICTION = 0.72;
+const LAND_SLIDE_BRAKE = 11.5;
 const CANOE_CRUISE_SPEED = 14.0;
 const CANOE_SPRINT_SPEED = 22.0;
 const CANOE_REVERSE_SPEED = 7.5;
@@ -384,6 +388,7 @@ const FirstPersonRig = ({
   onNavUpdate,
   onCanoeChange,
   onFootstep,
+  onIceSlide,
   onPaddleStroke,
   onCanoeSplash,
 }: {
@@ -398,12 +403,17 @@ const FirstPersonRig = ({
   onNavUpdate: (nav: NavStatus) => void;
   onCanoeChange: (occupied: boolean) => void;
   onFootstep?: (isSprint: boolean, surface: FootstepSurface) => void;
+  onIceSlide?: (intensity: number) => void;
   onPaddleStroke?: (isSprint: boolean, side: number) => void;
   onCanoeSplash?: (boarding: boolean) => void;
 }) => {
   const { camera, gl } = useThree();
   const posXRef = useRef(savedPoseRef.current.x);
   const posZRef = useRef(savedPoseRef.current.z);
+  const velXRef = useRef(0);
+  const velZRef = useRef(0);
+  const wasMovingOnIceRef = useRef(false);
+  const carriedIceMomentumRef = useRef(false);
   const currentYRef = useRef(
     canoeStateRef.current.occupied
       ? ALPINE_LAKE_WATER_Y + CANOE_EYE_HEIGHT_ABOVE_WATER - 0.032
@@ -438,6 +448,10 @@ const FirstPersonRig = ({
     const pose = savedPoseRef.current;
     posXRef.current = pose.x;
     posZRef.current = pose.z;
+    velXRef.current = 0;
+    velZRef.current = 0;
+    wasMovingOnIceRef.current = false;
+    carriedIceMomentumRef.current = false;
     yawRef.current = pose.yaw;
     pitchRef.current = pose.pitch;
     targetYawRef.current = pose.yaw;
@@ -530,6 +544,10 @@ const FirstPersonRig = ({
 
     // 1. Grounded Landmark / Reset smooth glide (automatically leaves canoe if active)
     if (glideGoalRef.current) {
+      velXRef.current = 0;
+      velZRef.current = 0;
+      wasMovingOnIceRef.current = false;
+      carriedIceMomentumRef.current = false;
       if (cs.occupied) {
         cs.occupied = false;
         cs.speed = 0;
@@ -562,6 +580,10 @@ const FirstPersonRig = ({
         glideGoalRef.current = null;
       }
     } else if (cs.occupied) {
+      velXRef.current = 0;
+      velZRef.current = 0;
+      wasMovingOnIceRef.current = false;
+      carriedIceMomentumRef.current = false;
       // 2A. Seated in Alpine Lake Cedar Canoe: smooth paddling, steering & auto-docking
       const steerInput =
         (movement.left || movement.rotateLeft ? 1 : 0) -
@@ -749,7 +771,8 @@ const FirstPersonRig = ({
         if (movement.rotateRight) targetYawRef.current -= turnSpeed;
       }
 
-      // 3. First-Person Walking & Strafing (WASD / Arrows / D-Pad)
+      // 3. First-Person Walking, Strafing & Frozen Lake Ice Sliding (WASD / Arrows / D-Pad)
+      const onFrozenIce = isInsideFrozenLake(posXRef.current, posZRef.current, 0.25);
       const isMovingInput = movement.forward || movement.backward || movement.left || movement.right;
       if (isMovingInput) {
         const yAngle = yawRef.current;
@@ -764,16 +787,35 @@ const FirstPersonRig = ({
 
         if (_moveDelta.lengthSq() > 0.0001) {
           _moveDelta.normalize();
-          playerMoveDirRef.current.copy(_moveDelta);
-          const speed = movement.sprint ? SPRINT_SPEED : WALK_SPEED;
-          const rawNextX = posXRef.current + _moveDelta.x * speed * dt;
-          const rawNextZ = posZRef.current + _moveDelta.z * speed * dt;
-          const [nx, nz] = clampPlayerXZ(
-            rawNextX,
-            rawNextZ,
-            posXRef.current,
-            posZRef.current
-          );
+          const targetSpeed = movement.sprint ? SPRINT_SPEED : WALK_SPEED;
+          const desiredVx = _moveDelta.x * targetSpeed;
+          const desiredVz = _moveDelta.z * targetSpeed;
+
+          if (onFrozenIce) {
+            // Subtle low-traction boot-on-ice acceleration & carving momentum
+            const iceAccel = 1 - Math.exp(-ICE_ACCEL_RATE * dt);
+            velXRef.current = THREE.MathUtils.lerp(velXRef.current, desiredVx, iceAccel);
+            velZRef.current = THREE.MathUtils.lerp(velZRef.current, desiredVz, iceAccel);
+            carriedIceMomentumRef.current = true;
+          } else {
+            // Crisp direct ground response on meadow, stairs, pier, and snow banks
+            velXRef.current = desiredVx;
+            velZRef.current = desiredVz;
+            carriedIceMomentumRef.current = false;
+          }
+
+          const curVelMag = Math.hypot(velXRef.current, velZRef.current);
+          if (curVelMag > 0.05) {
+            playerMoveDirRef.current.set(velXRef.current / curVelMag, 0, velZRef.current / curVelMag);
+          } else {
+            playerMoveDirRef.current.copy(_moveDelta);
+          }
+
+          const prevX = posXRef.current;
+          const prevZ = posZRef.current;
+          const rawNextX = prevX + velXRef.current * dt;
+          const rawNextZ = prevZ + velZRef.current * dt;
+          const [nx, nz] = clampPlayerXZ(rawNextX, rawNextZ, prevX, prevZ);
           posXRef.current = nx;
           posZRef.current = nz;
           isWalking = true;
@@ -846,6 +888,8 @@ const FirstPersonRig = ({
                 cs.speed = 3.2;
                 cs.turnRate = 0;
                 cs.paddleEffort = 0.45;
+                velXRef.current = 0;
+                velZRef.current = 0;
                 disembarkCooldownRef.current = CANOE_LAUNCH_COOLDOWN;
                 waterPushTimeRef.current = 0;
                 dockPushTimeRef.current = 0;
@@ -865,7 +909,63 @@ const FirstPersonRig = ({
         }
       } else {
         waterPushTimeRef.current = 0;
+        const speedBefore = Math.hypot(velXRef.current, velZRef.current);
+
+        // Trigger a subtle crystalline ice-glide whisper right when releasing movement on the Frozen Lake
+        if (wasMovingOnIceRef.current && onFrozenIce && speedBefore > 2.2) {
+          onIceSlide?.(THREE.MathUtils.clamp(speedBefore / SPRINT_SPEED, 0.28, 1.0));
+        }
+
+        if ((onFrozenIce || carriedIceMomentumRef.current) && speedBefore > 0.08) {
+          let nextSpeed: number;
+          if (onFrozenIce) {
+            // Smooth ~2s coasting glide on glassy frozen lake ice before coming to a clean stop
+            carriedIceMomentumRef.current = true;
+            nextSpeed = Math.max(
+              0,
+              speedBefore * Math.exp(-ICE_SLIDE_DRAG * dt) - ICE_SLIDE_FRICTION * dt
+            );
+          } else {
+            // Sliding off the ice onto the snowy bank catches boots naturally within ~0.2s
+            nextSpeed = Math.max(
+              0,
+              speedBefore * Math.exp(-LAND_SLIDE_BRAKE * dt) - 1.8 * dt
+            );
+          }
+
+          if (nextSpeed <= 0.08) {
+            velXRef.current = 0;
+            velZRef.current = 0;
+            carriedIceMomentumRef.current = false;
+          } else {
+            const ratio = nextSpeed / speedBefore;
+            velXRef.current *= ratio;
+            velZRef.current *= ratio;
+            playerMoveDirRef.current.set(velXRef.current / nextSpeed, 0, velZRef.current / nextSpeed);
+
+            const prevX = posXRef.current;
+            const prevZ = posZRef.current;
+            const rawNextX = prevX + velXRef.current * dt;
+            const rawNextZ = prevZ + velZRef.current * dt;
+            const [nx, nz] = clampPlayerXZ(rawNextX, rawNextZ, prevX, prevZ);
+            posXRef.current = nx;
+            posZRef.current = nz;
+
+            // Damp velocity if sliding hits a world boundary
+            const actualDist = Math.hypot(nx - prevX, nz - prevZ);
+            const expectedDist = nextSpeed * dt;
+            if (expectedDist > 0.001 && actualDist < expectedDist * 0.5) {
+              velXRef.current *= 0.4;
+              velZRef.current *= 0.4;
+            }
+          }
+        } else {
+          velXRef.current = 0;
+          velZRef.current = 0;
+          carriedIceMomentumRef.current = false;
+        }
       }
+      wasMovingOnIceRef.current = isMovingInput && onFrozenIce;
     }
 
     // Smooth look damping
@@ -904,6 +1004,7 @@ const FirstPersonRig = ({
     } else {
       // Subtle natural footsteps head-bob + soft footstep SFX synced to each stride trough
       if (isWalking) {
+        const onIceNow = isInsideFrozenLake(posXRef.current, posZRef.current, 0.25);
         if (!wasWalkingRef.current) {
           walkPhaseRef.current = Math.PI * 1.15;
           lastStepCycleRef.current = Math.floor((walkPhaseRef.current + Math.PI * 0.5) / (Math.PI * 2));
@@ -916,7 +1017,7 @@ const FirstPersonRig = ({
             const surface: FootstepSurface =
               getWoodStructureHeight(posXRef.current, posZRef.current) !== null
                 ? 'wood'
-                : isInsideFrozenLake(posXRef.current, posZRef.current, 0.25)
+                : onIceNow
                 ? 'ice'
                 : getSnowFactor(posXRef.current, posZRef.current) > 0.36
                 ? 'snow'
@@ -927,7 +1028,7 @@ const FirstPersonRig = ({
             onFootstep(movement.sprint, surface);
           }
         }
-        const desiredBob = Math.sin(walkPhaseRef.current) * 0.055;
+        const desiredBob = Math.sin(walkPhaseRef.current) * (onIceNow ? 0.036 : 0.055);
         walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, desiredBob, 1 - Math.exp(-12 * dt));
       } else {
         walkBobRef.current = THREE.MathUtils.lerp(walkBobRef.current, 0, 1 - Math.exp(-10 * dt));
@@ -1232,6 +1333,10 @@ export default function App() {
 
   const handleFootstep = useCallback((isSprint: boolean, surface: FootstepSurface) => {
     audioEngineRef.current?.playFootstepSound(isSprint, surface);
+  }, []);
+
+  const handleIceSlide = useCallback((intensity: number) => {
+    audioEngineRef.current?.playIceSlideSound(intensity);
   }, []);
 
   const handlePaddleStroke = useCallback((isSprint: boolean, side: number) => {
@@ -1611,6 +1716,7 @@ export default function App() {
                 onNavUpdate={setNavStatus}
                 onCanoeChange={setInCanoe}
                 onFootstep={handleFootstep}
+                onIceSlide={handleIceSlide}
                 onPaddleStroke={handlePaddleStroke}
                 onCanoeSplash={handleCanoeSplash}
               />
