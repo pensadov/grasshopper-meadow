@@ -1176,6 +1176,7 @@ export default function App() {
   const [audioVolume, setAudioVolume] = useState(0.45);
   const [jumpSfxEnabled, setJumpSfxEnabled] = useState(true);
   const [controlsCollapsed, setControlsCollapsed] = useState(true);
+  const [travelCollapsed, setTravelCollapsed] = useState(true);
   const [contextLost, setContextLost] = useState(false);
   const [glError, setGlError] = useState<string | null>(null);
   const [renderStalled, setRenderStalled] = useState(false);
@@ -2102,59 +2103,90 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Contextual Landmark Exploration Chips */}
-              <div className="flex flex-col items-end gap-1.5">
-                {showVisitLake && (
+              {/* Contextual Landmark Exploration Chips (collapsible, single chip by default) */}
+              {(showVisitLake || showVisitFrozenLake || showVisitForest || showVisitPond || showBackToClearing) && (
+                <div className="flex flex-col items-end gap-1.5">
                   <button
-                    onClick={handleVisitLake}
-                    className="flex items-center gap-1.5 bg-white/80 hover:bg-indigo-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-indigo-200/80 text-indigo-700 transition-all text-[9px] font-bold uppercase tracking-wider"
-                    title="Glide to the wooden stairs overlooking the Alpine Lake"
+                    onClick={() => setTravelCollapsed((prev) => !prev)}
+                    aria-expanded={!travelCollapsed}
+                    className="flex items-center gap-1.5 bg-white/80 hover:bg-white/95 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-white/60 text-slate-700 transition-all text-[9px] font-bold uppercase tracking-wider"
+                    title={travelCollapsed ? 'Show quick-travel destinations' : 'Hide quick-travel destinations'}
                   >
-                    <Mountain size={11} />
-                    <span>Alpine Lake</span>
+                    <Compass size={11} className="text-slate-600" />
+                    <span>Travel</span>
+                    {travelCollapsed ? <ChevronDown size={11} /> : <ChevronUp size={11} />}
                   </button>
-                )}
-                {showVisitFrozenLake && (
-                  <button
-                    onClick={handleVisitFrozenLake}
-                    className="flex items-center gap-1.5 bg-white/80 hover:bg-cyan-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-cyan-200/80 text-cyan-800 transition-all text-[9px] font-bold uppercase tracking-wider"
-                    title="Glide to the Snowy Highlands overlooking the Frozen Lake"
-                  >
-                    <Snowflake size={11} />
-                    <span>Frozen Lake</span>
-                  </button>
-                )}
-                {showVisitForest && (
-                  <button
-                    onClick={handleVisitForest}
-                    className="flex items-center gap-1.5 bg-white/80 hover:bg-teal-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-teal-200/80 text-teal-800 transition-all text-[9px] font-bold uppercase tracking-wider"
-                    title="Glide to the Dark Forest entrance leading to the hidden Waterfall"
-                  >
-                    <TreePine size={11} />
-                    <span>Dark Forest</span>
-                  </button>
-                )}
-                {showVisitPond && (
-                  <button
-                    onClick={handleVisitPond}
-                    className="flex items-center gap-1.5 bg-white/80 hover:bg-sky-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-sky-200/80 text-sky-700 transition-all text-[9px] font-bold uppercase tracking-wider"
-                    title="Glide over the hills to the Valley Pond"
-                  >
-                    <Waves size={11} />
-                    <span>Valley Pond</span>
-                  </button>
-                )}
-                {showBackToClearing && (
-                  <button
-                    onClick={handleResetView}
-                    className="flex items-center gap-1.5 bg-white/80 hover:bg-lime-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-lime-200/80 text-lime-700 transition-all text-[9px] font-bold uppercase tracking-wider"
-                    title="Glide back to the starting Clearing (R)"
-                  >
-                    <Home size={11} />
-                    <span>Clearing</span>
-                  </button>
-                )}
-              </div>
+                  {!travelCollapsed && (
+                    <>
+                      {showVisitLake && (
+                        <button
+                          onClick={() => {
+                            handleVisitLake();
+                            setTravelCollapsed(true);
+                          }}
+                          className="flex items-center gap-1.5 bg-white/80 hover:bg-indigo-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-indigo-200/80 text-indigo-700 transition-all text-[9px] font-bold uppercase tracking-wider"
+                          title="Glide to the wooden stairs overlooking the Alpine Lake"
+                        >
+                          <Mountain size={11} />
+                          <span>Alpine Lake</span>
+                        </button>
+                      )}
+                      {showVisitFrozenLake && (
+                        <button
+                          onClick={() => {
+                            handleVisitFrozenLake();
+                            setTravelCollapsed(true);
+                          }}
+                          className="flex items-center gap-1.5 bg-white/80 hover:bg-cyan-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-cyan-200/80 text-cyan-800 transition-all text-[9px] font-bold uppercase tracking-wider"
+                          title="Glide to the Snowy Highlands overlooking the Frozen Lake"
+                        >
+                          <Snowflake size={11} />
+                          <span>Frozen Lake</span>
+                        </button>
+                      )}
+                      {showVisitForest && (
+                        <button
+                          onClick={() => {
+                            handleVisitForest();
+                            setTravelCollapsed(true);
+                          }}
+                          className="flex items-center gap-1.5 bg-white/80 hover:bg-teal-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-teal-200/80 text-teal-800 transition-all text-[9px] font-bold uppercase tracking-wider"
+                          title="Glide to the Dark Forest entrance leading to the hidden Waterfall"
+                        >
+                          <TreePine size={11} />
+                          <span>Dark Forest</span>
+                        </button>
+                      )}
+                      {showVisitPond && (
+                        <button
+                          onClick={() => {
+                            handleVisitPond();
+                            setTravelCollapsed(true);
+                          }}
+                          className="flex items-center gap-1.5 bg-white/80 hover:bg-sky-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-sky-200/80 text-sky-700 transition-all text-[9px] font-bold uppercase tracking-wider"
+                          title="Glide over the hills to the Valley Pond"
+                        >
+                          <Waves size={11} />
+                          <span>Valley Pond</span>
+                        </button>
+                      )}
+                      {showBackToClearing && (
+                        <button
+                          onClick={() => {
+                            handleResetView();
+                            setTravelCollapsed(true);
+                          }}
+                          className="flex items-center gap-1.5 bg-white/80 hover:bg-lime-50 backdrop-blur-md px-2.5 py-1.5 rounded-xl shadow-lg border border-lime-200/80 text-lime-700 transition-all text-[9px] font-bold uppercase tracking-wider"
+                          title="Glide back to the starting Clearing (R)"
+                        >
+                          <Home size={11} />
+                          <span>Clearing</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           );
         })()}
