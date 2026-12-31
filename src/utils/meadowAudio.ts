@@ -23,6 +23,7 @@ export class MeadowAudioEngine {
   private lastJumpTime = 0;
   private lastLandTime = 0;
   private lastStepTime = 0;
+  private lastIceSlideTime = 0;
   private lastPaddleTime = 0;
   private stepFootIndex = 0;
 
@@ -572,6 +573,44 @@ export class MeadowAudioEngine {
     bp.connect(noiseEnv);
     noiseEnv.connect(dest);
     noiseSrc.start(now, offset, noiseDur + 0.025);
+  }
+
+  /**
+   * Soft, crisp crystalline boot-on-ice glide whisper when coasting across the Frozen Lake.
+   */
+  public playIceSlideSound(intensity: number) {
+    if (!this.enabled || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.ctx.state !== 'running') return;
+
+    const nowMs = performance.now();
+    if (nowMs - this.lastIceSlideTime < 550) return;
+    this.lastIceSlideTime = nowMs;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const clamped = Math.max(0.2, Math.min(1, intensity));
+    const dur = 0.65 + clamped * 0.65;
+    const jitter = 0.94 + Math.random() * 0.12;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const offset = Math.random() * 2.1;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(3100 * jitter, now);
+    bp.frequency.exponentialRampToValueAtTime(1650 * jitter, now + dur);
+    bp.Q.value = 1.9;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.115 * clamped, now + 0.055);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    src.connect(bp);
+    bp.connect(env);
+    env.connect(this.masterGain);
+    src.start(now, offset, dur + 0.04);
   }
 
   /**
