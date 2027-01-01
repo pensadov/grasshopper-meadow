@@ -83,7 +83,7 @@ import {
 } from 'lucide-react';
 
 const EYE_HEIGHT = 2.15;
-const WALK_SPEED = 11.5;
+const WALK_SPEED = 14.0;
 const SPRINT_SPEED = 20.5;
 const ICE_ACCEL_RATE = 3.8;
 const ICE_SLIDE_DRAG = 1.25;
