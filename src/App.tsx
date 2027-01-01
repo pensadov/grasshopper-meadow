@@ -1248,6 +1248,30 @@ export default function App() {
     rotateRight: false,
     sprint: false,
   });
+  const lastForwardTapRef = useRef(0);
+  const forwardTouchSprintRef = useRef(false);
+
+  const handleForwardDown = useCallback(() => {
+    const now = performance.now();
+    const isDoubleTap = now - lastForwardTapRef.current <= 360;
+    lastForwardTapRef.current = isDoubleTap ? 0 : now;
+    forwardTouchSprintRef.current = isDoubleTap;
+    setMovement((m) => ({
+      ...m,
+      forward: true,
+      sprint: isDoubleTap ? true : m.sprint,
+    }));
+  }, []);
+
+  const handleForwardUp = useCallback(() => {
+    const wasTouchSprint = forwardTouchSprintRef.current;
+    forwardTouchSprintRef.current = false;
+    setMovement((m) => ({
+      ...m,
+      forward: false,
+      sprint: wasTouchSprint ? false : m.sprint,
+    }));
+  }, []);
   
   // Shared registry for collision detection & live player exploration focus
   const positionsRef = useRef<Map<number, THREE.Vector3>>(new Map());
@@ -1441,6 +1465,8 @@ export default function App() {
       }
     };
     const handleBlur = () => {
+      forwardTouchSprintRef.current = false;
+      lastForwardTapRef.current = 0;
       setMovement({
         forward: false,
         backward: false,
@@ -2220,14 +2246,28 @@ export default function App() {
         >
           <div />
           <button 
-            onPointerDown={() => setMovement(m => ({ ...m, forward: true }))}
-            onPointerUp={() => setMovement(m => ({ ...m, forward: false }))}
-            onPointerLeave={() => setMovement(m => ({ ...m, forward: false }))}
-            onPointerCancel={() => setMovement(m => ({ ...m, forward: false }))}
-            className={`p-2.5 sm:p-3 rounded-2xl transition-all ${movement.forward ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-            title={inCanoe ? "Paddle Forward (W / Up)" : "Move Forward (W / Up)"}
+            onPointerDown={handleForwardDown}
+            onPointerUp={handleForwardUp}
+            onPointerLeave={handleForwardUp}
+            onPointerCancel={handleForwardUp}
+            onContextMenu={(e) => e.preventDefault()}
+            className={`relative p-2.5 sm:p-3 rounded-2xl transition-all touch-none select-none ${
+              movement.forward && movement.sprint
+                ? 'bg-amber-500 text-white shadow-lg shadow-amber-200 scale-95'
+                : movement.forward
+                ? 'bg-lime-500 text-white shadow-lg shadow-lime-200 scale-95'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+            title={
+              inCanoe
+                ? "Paddle Forward (Double-tap & hold to paddle fast)"
+                : "Move Forward (Double-tap & hold to sprint)"
+            }
           >
             <ArrowUp size={20} />
+            {movement.forward && movement.sprint && (
+              <Zap size={9} className="absolute top-1 right-1 fill-current" />
+            )}
           </button>
           <div />
 
